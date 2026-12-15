@@ -21,6 +21,8 @@ void irq_raise(int n) { i_stat |= 1u << n; irq_update(); }
 /* ------------------------------------------------------------------ unknown access log */
 /* PSX_FAILFAST: lab testing stops at the first fault, with exit code 2 and the context on stderr */
 void failfast(const char *what, u32 a, u32 v) {
+    int dbg_fault(const char *what, u32 a, u32 v);
+    if (dbg_fault(what, a, v)) return;   /* a debug server is running: stop the machine there instead */
     if (!getenv("PSX_FAILFAST")) return;
     fprintf(stderr, "FAILFAST %s addr=%08x val=%08x pc=%08x field=%llu cycles=%llu\n", what, a, v, cpu_pc,
             (unsigned long long)frame_no_get(), (unsigned long long)cycles);
@@ -159,9 +161,13 @@ static u32 dma_unit(int ch, u64 t) {
     dq[ch].blocks--;
     bcr[ch] = (bcr[ch] & 0xffff) | (dq[ch].blocks << 16);
     u32 ticks = bs + bs / 16; /* hyper-page: the row-address cycle is paid per 16 words streamed */
-    dma_stall += ticks;
-    if (!dq[ch].blocks) { dq[ch].on = 0; dma_done(ch); return 0; }
+    /* The GPU keeps its request up between blocks, so the DMA re-arbitrates (10/18 cycles) and goes on
+       with the bus still held: the CPU only runs when the GPU's FIFO is full. The SPU drops its request
+       until its FIFO has drained, and the CPU runs meanwhile (spu/memory-transfer: code runs between
+       blocks). */
     u32 gap = ch == 2 ? (to_dev ? 10 : 18) : ch == 4 ? bs * 64 : 0;
+    dma_stall += ch == 2 ? ticks + gap : ticks;
+    if (!dq[ch].blocks) { dq[ch].on = 0; dma_done(ch); return 0; }
     return ticks + gap;
 }
 
@@ -176,7 +182,7 @@ static void dma_service(void) {
     }
     for (int ch = 0; ch < 7; ch++) {
         if (dq[ch].on != 1) continue;
-        for (int guard = 0; dq[ch].on && guard < 64; guard++) {
+        for (u32 guard = 0; dq[ch].on && guard < 0x20000; guard++) {
             u64 t = dq[ch].at;
             if (ch == 2 && (chcr[ch] & 1)) { u64 r = gpu_fifo_room_at(t); if (r > t) t = r; }
             if (t > cycles + dma_stall) { dq[ch].at = t; break; }

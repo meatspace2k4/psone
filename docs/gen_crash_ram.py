@@ -20,6 +20,9 @@ if rec:
     out += [f'Last validation: {time.strftime("%Y-%m-%d %H:%M", time.localtime(rec["time"]))}, '
             f'{"all passed" if rec.get("all_passed") else "FAILURES"}, {sum(res.values())}/{len(res)} checks.', '']
 for title, kind in (('Globals', 'global'), ('Player object (offset from the pointer at 0x800566b4)', 'player'),
+                    ('Any GOOL object (offset from an object in the object table)', 'object'),
+                    ('GOOL code entry (offset from the pointer at object +0x20)', 'entry'),
+                    ('Spawn record (offset from the pointer at object +0x110)', 'spawn'),
                     ('Not located', None)):
     rows = [(n, f) for n, f in reg['fields'].items()
             if (f.get('where') or {}).get(kind) is not None or (kind is None and not f.get('where'))]
@@ -28,7 +31,8 @@ for title, kind in (('Globals', 'global'), ('Player object (offset from the poin
     out += [f'## {title}', '', '| Field | Where | Read as | Status | Checks | Evidence |', '|---|---|---|---|---|---|']
     for n, f in rows:
         w = f.get('where') or {}
-        where = f'`0x{w["global"]}`' if 'global' in w else f'`+0x{w["player"]}`' if 'player' in w else '-'
+        rel = [k for k in ('player', 'object', 'entry', 'spawn') if k in w]
+        where = f'`0x{w["global"]}`' if 'global' in w else f'`+0x{w[rel[0]]}`' if rel else '-'
         if f.get('also'):
             where += ' (also ' + ', '.join(f'`0x{a}`' for a in f['also']) + ')'
         read = f.get('read', '-') + (f' & 0x{f["mask"]}' if 'mask' in f else '') + (f' >> {f["shift"]}' if 'shift' in f else '')

@@ -20,6 +20,7 @@ bootsound/out/*.wav
 *.ppm
 *.mkv
 *.mov
+emu/jev/data/
 studio/build/
 studio/psone-studio
 studio/studio.ini

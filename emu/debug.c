@@ -14,9 +14,48 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <signal.h>
+#include <sys/mman.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+void sio0_set_live(const char *spec);
+int dbg_nwatch;                              /* data watchpoints (watch_add / watch_clear) */
+static struct { u32 lo, hi; } watches[16];
+
+#include <time.h>
+static int realtime;                 /* pace to console speed (set by the "realtime" command) */
+static double rt_next;               /* wall-clock time the next field is due */
+static double now_s(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+static void rt_pace(void) {
+    double now = now_s();
+    if (rt_next == 0 || now - rt_next > 0.25) rt_next = now;   /* start, or fell far behind: don't sprint */
+    rt_next += 1001.0 / 60000.0;
+    double wait = rt_next - now;
+    if (wait > 0) {
+        struct timespec ts = {0, (long)(wait * 1e9)};
+        nanosleep(&ts, NULL);
+    }
+}
+
+/* Snapshots: "snapshot_save" forks the whole emulator; the copy parks (paused, copy-on-write, nothing
+   serialized). "snapshot_load" wakes that copy, which forks a fresh runner (so the snapshot stays reusable)
+   and the old runner exits. The table lives in shared memory so every process sees the same list. Debugger
+   connections close on a load; clients reconnect to the same port and find the machine stopped at the
+   snapshot. Headless only (fork keeps only the calling thread, and the window runs on another). */
+typedef struct { int used, id; pid_t pid; unsigned long long field, cycles; u32 pc; char label[48]; } Snap;
+typedef struct { int next_id; pid_t active; Snap s[64]; } SnapTable;
+static SnapTable *snaps;
+static void on_usr1(int s) { (void)s; }
+static void snaps_cleanup(void) {
+    if (!snaps || snaps->active != getpid()) return;
+    for (int i = 0; i < 64; i++) if (snaps->s[i].used) kill(snaps->s[i].pid, SIGKILL);
+}
 
 u64 bus_frame(void);
 void cpu_debug_state(u32 *hi, u32 *lo, u32 *cop0);
@@ -108,6 +147,10 @@ void dbg_init(void) {
         lsock = -1;
         return;
     }
+    snaps = mmap(NULL, sizeof *snaps, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+    if (snaps == MAP_FAILED) snaps = NULL;
+    else { memset(snaps, 0, sizeof *snaps); snaps->active = getpid(); snaps->next_id = 1; atexit(snaps_cleanup); }
+    signal(SIGUSR1, on_usr1);
     socklen_t al = sizeof a;
     getsockname(lsock, (struct sockaddr *)&a, &al);
     fcntl(lsock, F_SETFL, O_NONBLOCK);
@@ -149,11 +192,140 @@ static u32 jaddr(const char *j, const char *key, u32 def) {
     return (u32)strtoul(s, NULL, 16); /* addresses and values are hex strings, with or without 0x */
 }
 
+/* runs in the saved copy: drop debugger connections, wait to be loaded, then hand a fresh runner back */
+static void park(int idx) {
+    for (int i = 0; i < MAXCLI; i++) if (cli[i].fd >= 0) { close(cli[i].fd); cli[i].fd = -1; cli[i].len = 0; }
+    sigset_t m, old;
+    sigemptyset(&m);
+    sigaddset(&m, SIGUSR1);
+    sigprocmask(SIG_BLOCK, &m, &old);
+    for (;;) {
+        sigset_t w = old;
+        sigdelset(&w, SIGUSR1);
+        sigsuspend(&w);
+        if (!snaps->s[idx].used || snaps->s[idx].pid != getpid()) _exit(0);   /* dropped */
+        pid_t g = fork();
+        if (g == 0) {   /* the new runner continues from the snapshot, stopped */
+            sigprocmask(SIG_SETMASK, &old, NULL);
+            snaps->active = getpid();
+            dbg_stopped = 1;
+            const char *obs = getenv("PSX_OBS");   /* the runner's pid changed: keep debug.json current */
+            if (obs) {
+                char p[1024];
+                snprintf(p, sizeof p, "%s/debug.json", obs);
+                FILE *f = fopen(p, "w");
+                if (f) {
+                    struct sockaddr_in a;
+                    socklen_t al = sizeof a;
+                    getsockname(lsock, (struct sockaddr *)&a, &al);
+                    fprintf(f, "{\"host\":\"127.0.0.1\",\"port\":%d,\"pid\":%d}\n", ntohs(a.sin_port), (int)getpid());
+                    fclose(f);
+                }
+            }
+            step_insns = step_fields = -1;
+            fprintf(stderr, "debug: resumed snapshot %d at field %llu\n", snaps->s[idx].id, snaps->s[idx].field);
+            return;
+        }
+    }
+}
+
+static void snap_json(char *out, size_t n) {
+    out[0] = 0;
+    if (!snaps) return;
+    size_t len = 0;
+    for (int i = 0; i < 64; i++) {
+        Snap *s = &snaps->s[i];
+        if (!s->used) continue;
+        len += (size_t)snprintf(out + len, n - len, "%s{\"id\":%d,\"field\":%llu,\"pc\":\"%08x\",\"cycles\":%llu,\"label\":\"%s\"}",
+                                len ? "," : "", s->id, s->field, s->pc, s->cycles, s->label);
+        if (len >= n) break;
+    }
+}
+
+static int handle_snapshot(const char *cmd, const char *line, const char *id) {
+    char list[8192];
+    if (!strcmp(cmd, "snapshot_list")) {
+        snap_json(list, sizeof list);
+        sendf(cur, "{\"id\":%s,\"ok\":true,\"snapshots\":[%s]}", id, list);
+        return 1;
+    }
+    if (strncmp(cmd, "snapshot_", 9)) return 0;
+    if (!snaps) { sendf(cur, "{\"id\":%s,\"ok\":false,\"error\":\"snapshots unavailable\"}", id); return 1; }
+    if (getenv("PSX_WINDOW")) { sendf(cur, "{\"id\":%s,\"ok\":false,\"error\":\"snapshots need a headless run (no PSX_WINDOW)\"}", id); return 1; }
+    if (!strcmp(cmd, "snapshot_save")) {
+        int idx = -1;
+        for (int i = 0; i < 64; i++) if (!snaps->s[i].used) { idx = i; break; }
+        if (idx < 0) { sendf(cur, "{\"id\":%s,\"ok\":false,\"error\":\"64 snapshots in use; drop one\"}", id); return 1; }
+        Snap *s = &snaps->s[idx];
+        memset(s, 0, sizeof *s);
+        s->id = snaps->next_id++;
+        s->field = bus_frame();
+        s->pc = cpu_pc;
+        s->cycles = (unsigned long long)cycles;
+        if (!jstr(line, "label", s->label, sizeof s->label)) snprintf(s->label, sizeof s->label, "field %llu", s->field);
+        fflush(NULL);
+        pid_t p = fork();
+        if (p < 0) { sendf(cur, "{\"id\":%s,\"ok\":false,\"error\":\"fork failed\"}", id); return 1; }
+        if (p == 0) { int me = idx; park(me); return 1; }   /* returns only as a newly loaded runner */
+        s->pid = p;
+        s->used = 1;
+        sendf(cur, "{\"id\":%s,\"ok\":true,\"snapshot\":{\"id\":%d,\"field\":%llu,\"pc\":\"%08x\",\"label\":\"%s\"}}", id, s->id,
+              s->field, s->pc, s->label);
+        return 1;
+    }
+    int want = (int)jint(line, "snapshot", -1);
+    int idx = -1;
+    for (int i = 0; i < 64; i++) if (snaps->s[i].used && snaps->s[i].id == want) idx = i;
+    if (idx < 0) { sendf(cur, "{\"id\":%s,\"ok\":false,\"error\":\"no snapshot %d\"}", id, want); return 1; }
+    if (!strcmp(cmd, "snapshot_drop")) {
+        snaps->s[idx].used = 0;
+        kill(snaps->s[idx].pid, SIGUSR1);
+        sendf(cur, "{\"id\":%s,\"ok\":true}", id);
+        return 1;
+    }
+    if (!strcmp(cmd, "snapshot_load")) {
+        sendf(-1, "{\"event\":\"rewound\",\"snapshot\":%d,\"field\":%llu,\"reconnect\":true}", want, snaps->s[idx].field);
+        sendf(cur, "{\"id\":%s,\"ok\":true,\"reconnect\":true}", id);
+        fflush(NULL);
+        kill(snaps->s[idx].pid, SIGUSR1);
+        _exit(0);   /* this runner ends; the snapshot's runner takes over the debug port */
+    }
+    sendf(cur, "{\"id\":%s,\"ok\":false,\"error\":\"unknown cmd '%s'\"}", id, cmd);
+    return 1;
+}
+
 static void handle(const char *line) {
     char cmd[32] = "", idbuf[32] = "null";
     jstr(line, "cmd", cmd, sizeof cmd);
     jstr(line, "id", idbuf, sizeof idbuf);
     const char *id = idbuf;
+    if (handle_snapshot(cmd, line, id)) return;
+    if (!strcmp(cmd, "watch_add") || !strcmp(cmd, "watch_clear")) {   /* {"addr":"8009e558","len":4} */
+        if (cmd[6] == 'c') dbg_nwatch = 0;
+        else if (dbg_nwatch < 16) {
+            u32 a = jaddr(line, "addr", 0) & 0x1fffff;
+            watches[dbg_nwatch].lo = a;
+            watches[dbg_nwatch].hi = a + (u32)jint(line, "len", 4);
+            dbg_nwatch++;
+        }
+        sendf(cur, "{\"id\":%s,\"ok\":true,\"watches\":%d}", id, dbg_nwatch);
+        return;
+    }
+    if (!strcmp(cmd, "realtime")) {   /* {"on":true}: run at console speed (59.94 fields/s) while not stopped */
+        char on[8] = "true";
+        jstr(line, "on", on, sizeof on);
+        realtime = !strcmp(on, "true") || !strcmp(on, "1");
+        rt_next = 0;
+        sendf(cur, "{\"id\":%s,\"ok\":true,\"realtime\":%s}", id, realtime ? "true" : "false");
+        return;
+    }
+    if (!strcmp(cmd, "pad")) {
+        char b[128] = "none";
+        jstr(line, "buttons", b, sizeof b);
+        sio0_set_live(b);
+        sendf(cur, "{\"id\":%s,\"ok\":true,\"buttons\":\"%s\"}", id, b);
+        return;
+    }
     if (!strcmp(cmd, "hello")) {
         sendf(cur, "{\"id\":%s,\"ok\":true,\"emulator\":\"psone\",\"field\":%llu,\"stopped\":%s,\"pc\":\"%08x\"}", id,
               (unsigned long long)bus_frame(), dbg_stopped ? "true" : "false", cpu_pc);
@@ -211,11 +383,19 @@ static void handle(const char *line) {
         u32 addr = jaddr(line, "addr", 0);
         long long len = jint(line, "len", 64);
         if (len < 1) len = 1;
-        if (len > 16384) len = 16384;
-        char *hex = malloc((size_t)len * 2 + 1);
-        for (long long i = 0; i < len; i++) snprintf(hex + i * 2, 3, "%02x", peek8(addr + (u32)i));
-        sendf(cur, "{\"id\":%s,\"ok\":true,\"addr\":\"%08x\",\"hex\":\"%s\"}", id, addr, hex);
-        free(hex);
+        if (len > 0x200000) len = 0x200000;   /* all of RAM in one reply */
+        static const char hx[] = "0123456789abcdef";
+        size_t cap = (size_t)len * 2 + 128;
+        char *out = malloc(cap);
+        int n = snprintf(out, cap, "{\"id\":%s,\"ok\":true,\"addr\":\"%08x\",\"hex\":\"", id, addr);
+        for (long long i = 0; i < len; i++) {
+            u8 b = peek8(addr + (u32)i);
+            out[n++] = hx[b >> 4];
+            out[n++] = hx[b & 15];
+        }
+        n += snprintf(out + n, cap - (size_t)n, "\"}\n");
+        send_to(cur, out, n);
+        free(out);
     } else if (!strcmp(cmd, "poke")) {
         u32 addr = jaddr(line, "addr", 0);
         u32 val = jaddr(line, "value", 0);
@@ -268,6 +448,35 @@ void dbg_poll(void) {
     }
 }
 
+/* data watchpoints: a RAM write that overlaps a watched range stops the machine and reports the writing PC */
+void dbg_watch_hit(u32 a, u32 val, int size) {
+    for (int i = 0; i < dbg_nwatch; i++) {
+        if (a < watches[i].hi && a + (u32)size > watches[i].lo) {
+            dbg_stopped = 1;
+            step_insns = step_fields = -1;
+            u32 hi, lo, c0[32];
+            cpu_debug_state(&hi, &lo, c0);
+            sendf(-1, "{\"event\":\"stopped\",\"reason\":\"watch\",\"pc\":\"%08x\",\"addr\":\"%08x\",\"value\":\"%08x\","
+                      "\"size\":%d,\"ra\":\"%08x\",\"field\":%llu}", cpu_pc, 0x80000000u | a, val, size, cpu_regs[31],
+                  (unsigned long long)bus_frame());
+            return;
+        }
+    }
+}
+
+/* a crash (address error, reserved instruction, bad I/O...) stops the machine for the debugger.
+   Returns 0 when no debug server runs, so lab fail-fast still applies. */
+int dbg_fault(const char *what, u32 a, u32 v) {
+    if (lsock < 0 || strncmp(what, "cpu:", 4)) return 0;   /* CPU faults only; unknown I/O just logs */
+    dbg_stopped = 1;
+    step_insns = step_fields = -1;
+    sendf(-1, "{\"event\":\"stopped\",\"reason\":\"crash\",\"what\":\"%s\",\"pc\":\"%08x\",\"addr\":\"%08x\",\"value\":\"%08x\","
+              "\"field\":%llu}", what, cpu_pc, a, v, (unsigned long long)bus_frame());
+    fprintf(stderr, "debug: CRASH %s addr=%08x val=%08x pc=%08x field=%llu (stopped for the debugger)\n", what, a, v, cpu_pc,
+            (unsigned long long)bus_frame());
+    return 1;
+}
+
 /* called before every instruction while dbg_active */
 void dbg_before_insn(u32 pc) {
     for (int i = 0; i < nbps; i++)
@@ -277,6 +486,7 @@ void dbg_before_insn(u32 pc) {
 
 /* called once per field */
 void dbg_field(void) {
+    if (realtime && !dbg_stopped) rt_pace();
     dbg_poll();
     if (step_fields > 0 && --step_fields == 0) stop("step_fields");
 }

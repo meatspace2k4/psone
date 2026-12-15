@@ -68,7 +68,8 @@ SCENARIOS = {
     # hold up with periodic jumps: falls in a pit (~4950) and is killed by a crab (~5390)
     'deaths': (BOOT + ['4600 up', '4800 up+cross', '4805 up', '5000 up+cross', '5005 up', '5200 up+cross', '5205 up',
                        '5400 up+cross', '5405 up', '5600 up+cross', '5605 up', '5800 up+cross', '5805 up'],
-               {4940: 'before first death', 4960: 'pit death', 5100: 'after respawn 1', 5450: 'crab death',
+               {4700: 'crab patrolling', 4840: 'crab under Crash', 4880: 'crab defeated',
+                4940: 'before first death', 4960: 'pit death', 5100: 'after respawn 1', 5450: 'crab death',
                 5550: 'crab death', 5700: 'after respawn 2'}),
     # bounce on the wumpa crate at the start six times
     'wumpa': (BOOT + ['4600 none', '4650 cross+up+left', '4662 cross+up', '4690 cross', '4696 cross+down', '4732 cross',
@@ -95,6 +96,20 @@ def checks(name, S):
                                      and (c(s, 'x'), c(s, 'y'), c(s, 'z')) == SPAWN and c(s, 'yaw') == 2048
                                      and (c(s, 'vx'), c(s, 'vz')) == (0, 0) and s['lives'] == 4 and s['wumpa'] == 0
                                      and s['crates_broken'] == 0 and s['deaths'] == 0)
+        crates = {k['entity_id']: k for k in s['crates']}
+        objs = s['objects']
+        yield '4600 object table: Crash, HUD, scenery', (
+            any(o['name'] == 'WillC' and o['gool_type'] == 0 and o['list'] == 6
+                and (o['x'], o['y'], o['z']) == SPAWN for o in objs)
+            and any(o['name'] == 'DispC' and o['list'] == 1 for o in objs)
+            and any(o['name'] == 'BeaOC' and o['list'] == 3 for o in objs))
+        yield '4600 opening crates: kinds and positions', (
+            sorted(crates) == [6, 7, 10, 13]
+            and [crates[i]['kind'] for i in (6, 7, 10, 13)] == ['wumpa', 'wumpa', '? (bonus)', 'aku aku']
+            and (crates[7]['x'], crates[7]['y'], crates[7]['z']) == (1996544, 1381888, 33944832)
+            and (crates[10]['x'], crates[10]['y'], crates[10]['z']) == (2201344, 1370624, 33842432)
+            and (crates[13]['x'], crates[13]['y'], crates[13]['z']) == (1790720, 1076736, 30975488))
+        yield '4600 first crab spawned', [(e['kind'], e['entity_id']) for e in s['enemies']] == [('crab', 14)]
         yield '4725 paused', S[4725]['mode'] == 'paused'
         yield '4790 paused', S[4790]['mode'] == 'paused'
         yield '4850 unpaused', S[4850]['mode'] == 'gameplay'
@@ -111,6 +126,15 @@ def checks(name, S):
         s = S[5130]
         yield '5130 walking right: vx>0, yaw ~1024', c(s, 'vx') > 0 and abs(c(s, 'yaw') - 1024) <= 16
     elif name == 'deaths':
+        crab = lambda f: [e for e in S[f]['enemies'] if e['entity_id'] == 14]
+        yield '4840 crab 14 alive and patrolling', (len(crab(4700)) == 1 and len(crab(4840)) == 1
+                                                    and crab(4840)[0]['alive'] and crab(4840)[0]['x'] - crab(4700)[0]['x'] > 100000)
+        yield '4880 crab 14 defeated while the opening crates are still spawned', (
+            not crab(4880) and {6, 7} <= {k['entity_id'] for k in S[4880]['crates']})
+        yield '4940 over the first pit: no floor below', c(S[4940], 'over_pit') is True and c(S[4940], 'height_above_floor') is None
+        yield '4960 death cause: fall', c(S[4960], 'death_cause') == 'fall' and 'killed_by' not in S[4960]['crash']
+        yield '5450 death cause: enemy, killed by a crab', (c(S[5450], 'death_cause') == 'enemy'
+                                                           and c(S[5450], 'killed_by') == 'crab')
         yield '4940 alive, 4 lives', c(S[4940], 'alive') and S[4940]['lives'] == 4
         yield '4960 dying (pit)', c(S[4960], 'life') == 'dying' and not c(S[4960], 'alive')
         s = S[5100]
@@ -124,9 +148,14 @@ def checks(name, S):
         yield '4640 wumpa 0', S[4640]['wumpa'] == 0
         yield '4720 wumpa 1', S[4720]['wumpa'] == 1
         yield '4995 wumpa 6', S[4995]['wumpa'] == 6
+        yield '4995 the bounced crate (entity 7) is a wumpa crate and still intact', (
+            [k['kind'] for k in S[4995]['crates'] if k['entity_id'] == 7] == ['wumpa'])
     elif name == 'oneup':
         yield '4730 before: 0 crates, 4 lives', S[4730]['crates_broken'] == 0 and S[4730]['lives'] == 4
         yield '4790 three crates broken', S[4790]['crates_broken'] == 3 and S[4790]['lives'] == 4
+        yield '4790 broken crates (6, 7, 10) left the object lists; the aku aku crate (13) remains', (
+            sorted(k['entity_id'] for k in S[4730]['crates']) == [6, 7, 10, 13]
+            and [(k['entity_id'], k['kind']) for k in S[4790]['crates']] == [(13, 'aku aku')])
         yield '4990 1-up collected: 5 lives', S[4990]['lives'] == 5
 
 
@@ -142,7 +171,7 @@ def main():
     started = time.time()
     fails = 0
     results = {}
-    with cf.ThreadPoolExecutor(len(SCENARIOS)) as ex:
+    with cf.ThreadPoolExecutor(1) as ex:   # one emulator at a time: parallel runs overheat the laptop
         futs = [ex.submit(run, n, sc, list(fl), a) for n, (sc, fl) in SCENARIOS.items()]
         for fu in cf.as_completed(futs):
             name, S = fu.result()

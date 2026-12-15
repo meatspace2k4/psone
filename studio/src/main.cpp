@@ -144,6 +144,10 @@ int main(int argc, char **argv) {
             lastScan = now;
             loadMods(st, mods);
             st.sessions = listSessions();
+            // follow runs: when the attached session has ended and a newer one is live, switch to it
+            const Session *cur = st.selected();
+            if ((!cur || !cur->live) && !st.sessions.empty() && st.sessions.front().live && st.sessions.front().id != st.session)
+                st.attach(st.sessions.front());
         }
         st.refresh();
 
@@ -155,9 +159,13 @@ int main(int argc, char **argv) {
         if (ImGui::BeginMainMenuBar()) {
             if (ImGui::BeginMenu("Session")) {
                 for (const auto &s : st.sessions) {
-                    std::string l = (s.live ? "\xe2\x97\x8f " : "  ") + s.id;
+                    std::string l = (s.live ? "* " : "  ") + s.id;
                     if (ImGui::MenuItem(l.c_str(), nullptr, s.id == st.session)) st.attach(s);
                 }
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu("Debug")) {
+                ImGui::MenuItem("Live debugger polling (slows the emulator)", nullptr, &st.debugPolling);
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("View")) {
@@ -171,6 +179,10 @@ int main(int argc, char **argv) {
         }
 
         ImGuiID dock = ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport());
+        // a mod added since the layout was saved has no window settings: rebuild the layout once to dock it
+        if (frames == 2 && !needLayout)
+            for (auto &m : mods)
+                if (m.view && !ImGui::FindWindowSettingsByID(ImHashStr(m.view->title.c_str()))) { needLayout = true; break; }
         if ((needLayout && frames == 2) || resetLayout) { defaultLayout(dock, mods); needLayout = false; }
 
         for (auto &m : mods) {

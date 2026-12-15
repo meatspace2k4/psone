@@ -28,7 +28,9 @@ namespace psone {
         nlohmann::json regs;
         nlohmann::json breakpoints = nlohmann::json::array();
         std::string status = "Not attached";
-        std::vector<nlohmann::json> events; // debug events (stopped, attached)
+        std::vector<nlohmann::json> events; // debug events (stopped, attached, rewound)
+        nlohmann::json crash;               // last crash stop, if any
+        nlohmann::json snapshots = nlohmann::json::array();
 
         // memory fetched on request, cached per refresh
         std::vector<u8> read(u32 addr, size_t len);
@@ -50,6 +52,7 @@ namespace psone {
         u32 cursor = 0x80000000;
         u32 selectionStart = 0x80000000, selectionEnd = 0x80000000;
         u32 gotoRequest = 0;                 // set to jump the hex editor
+        bool debugPolling = false;           // query the emulator (regs, memory, snapshots): only while debugging
 
         // bus events of the selected session
         std::map<std::string, nlohmann::json> latest;

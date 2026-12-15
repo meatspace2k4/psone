@@ -36,7 +36,7 @@ namespace psone {
             ImGui::SameLine();
             ImGui::TextDisabled("%s", (observatoryRoot() / "bus").string().c_str());
             if (ImGui::BeginTable("sess", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable)) {
-                ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 16);
+                ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 32);
                 ImGui::TableSetupColumn("Session");
                 ImGui::TableSetupColumn("Title");
                 ImGui::TableSetupColumn("Debug", ImGuiTableColumnFlags_WidthFixed, 60);
@@ -44,7 +44,7 @@ namespace psone {
                 for (const auto &se : s.sessions) {
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
-                    ImGui::TextColored(se.live ? ImVec4(0.3f, 0.9f, 0.4f, 1) : ImVec4(0.5f, 0.5f, 0.5f, 1), se.live ? "\xe2\x97\x8f" : "\xe2\x97\x8b");
+                    ImGui::TextColored(se.live ? ImVec4(0.3f, 0.9f, 0.4f, 1) : ImVec4(0.5f, 0.5f, 0.5f, 1), se.live ? "live" : "");
                     ImGui::TableNextColumn();
                     if (ImGui::Selectable(se.id.c_str(), se.id == s.session, ImGuiSelectableFlags_SpanAllColumns)) s.attach(se);
                     ImGui::TableNextColumn();
@@ -154,7 +154,7 @@ namespace psone {
                 std::transform(as.begin(), as.end(), as.begin(), ::tolower);
                 bool bp = std::find(bps.begin(), bps.end(), as) != bps.end(), here = a == s.machine.pc;
                 char line[160];
-                std::snprintf(line, sizeof line, "%s %08X  %s  %-7s %s", bp ? "\xe2\x97\x8f" : " ", a, word,
+                std::snprintf(line, sizeof line, "%s %08X  %s  %-7s %s", bp ? "B" : " ", a, word,
                               n ? ins->mnemonic : ".word", n ? ins->op_str : "");
                 if (n) cs_free(ins, n);
                 if (here) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 0.85f, 0.3f, 1));
@@ -374,7 +374,7 @@ namespace psone {
         std::string session;
         void draw(Studio &s) override {
             if (s.session.empty()) { ImGui::TextDisabled("No session"); return; }
-            fs::path p = observatoryRoot() / "bus" / s.session / "frame.ppm";
+            fs::path p = observatoryRoot() / "bus" / s.session / spec.value("file", std::string("frame.ppm"));
             std::error_code ec;
             auto t = fs::last_write_time(p, ec);
             if (!ec && (t != stamp || session != s.session)) {
@@ -398,7 +398,8 @@ namespace psone {
             }
             if (!tex) { ImGui::TextDisabled("No picture yet"); return; }
             ImVec2 av = ImGui::GetContentRegionAvail();
-            float aspect = spec.value("aspect", 4.0f / 3.0f);
+            float aspect = spec.value("aspect", 0.0f);
+            if (aspect <= 0) aspect = float(w) / float(h);   // 0 = the image's own shape
             float wv = av.x, hv = wv / aspect;
             if (hv > av.y) { hv = av.y; wv = hv * aspect; }
             ImGui::Image(ImTextureRef(ImTextureID(intptr_t(tex))), ImVec2(wv, hv));
@@ -523,7 +524,76 @@ namespace psone {
         }
     };
 
+    // ---- snapshots: save the whole machine, rewind to it, drop it -------------------------------------
+    struct SnapshotsView : View {
+        char label[48] = "";
+        void draw(Studio &s) override {
+            needAttach(s);
+            if (!link().connected()) return;
+            if (s.machine.crash.is_object()) {
+                const auto &c = s.machine.crash;
+                ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "CRASH %s at PC %s, address %s, field %d", c.value("what", "").c_str(),
+                                   c.value("pc", "").c_str(), c.value("addr", "").c_str(), c.value("field", 0));
+                ImGui::Separator();
+            }
+            ImGui::SetNextItemWidth(160);
+            ImGui::InputTextWithHint("##label", "label", label, sizeof label);
+            ImGui::SameLine();
+            if (ImGui::Button("Save snapshot")) {
+                nlohmann::json a = nlohmann::json::object();
+                if (label[0]) a["label"] = std::string(label);
+                link().request("snapshot_save", a);
+                label[0] = 0;
+                s.lastRefresh = {};
+            }
+            if (!ImGui::BeginTable("snaps", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) return;
+            ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed, 60);
+            ImGui::TableSetupColumn("PC", ImGuiTableColumnFlags_WidthFixed, 80);
+            ImGui::TableSetupColumn("Label");
+            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 120);
+            ImGui::TableHeadersRow();
+            for (const auto &sn : s.machine.snapshots) {
+                int id = sn.value("id", 0);
+                ImGui::PushID(id);
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn(); ImGui::Text("%d", sn.value("field", 0));
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(sn.value("pc", "").c_str());
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(sn.value("label", "").c_str());
+                ImGui::TableNextColumn();
+                if (ImGui::SmallButton("Rewind")) { s.machine.crash = nullptr; link().request("snapshot_load", {{"snapshot", id}}); s.lastRefresh = {}; }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Drop")) { link().request("snapshot_drop", {{"snapshot", id}}); s.lastRefresh = {}; }
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+    };
+
+    // ---- pad: hold buttons on the emulated controller ---------------------------------------------------
+    struct PadView : View {
+        bool held[16] = {};
+        void draw(Studio &s) override {
+            needAttach(s);
+            if (!link().connected()) return;
+            static const char *names[] = {"up", "down", "left", "right", "cross", "square", "circle", "triangle",
+                                          "start", "select", "l1", "r1", "l2", "r2"};
+            bool changed = false;
+            for (int i = 0; i < 14; i++) {
+                if (i % 4) ImGui::SameLine();
+                if (ImGui::Checkbox(names[i], &held[i])) changed = true;
+            }
+            if (ImGui::Button("Release all")) { std::fill(std::begin(held), std::end(held), false); changed = true; }
+            if (changed) {
+                std::string spec;
+                for (int i = 0; i < 14; i++) if (held[i]) spec += (spec.empty() ? "" : "+") + std::string(names[i]);
+                link().request("pad", {{"buttons", spec.empty() ? "none" : spec}});
+            }
+        }
+    };
+
     std::unique_ptr<View> makeView(const std::string &type) {
+        if (type == "snapshots") return std::make_unique<SnapshotsView>();
+        if (type == "pad") return std::make_unique<PadView>();
         if (type == "sessions") return std::make_unique<SessionsView>();
         if (type == "controls") return std::make_unique<ControlsView>();
         if (type == "registers") return std::make_unique<RegistersView>();

@@ -9,6 +9,8 @@
   ],
   "types": {
     "sessions":    {"about": "pick a run on the observatory bus; live runs have a filled dot", "keys": {}},
+    "snapshots":   {"about": "save the whole machine (headless runs only), rewind to a snapshot, drop it; shows the last crash stop", "keys": {}},
+    "pad":         {"about": "hold buttons on the emulated controller (checkboxes; sent with the debug 'pad' command)", "keys": {}},
     "controls":    {"about": "pause/continue/step and the breakpoint list", "keys": {"step_insns": "[1,10,100] instruction step buttons", "step_fields": "[1,60] field step buttons"}},
     "registers":   {"about": "CPU registers; changed values highlighted after a stop; click a value to view it in hex", "keys": {"columns": "register pairs per row (2)"}},
     "disassembly": {"about": "MIPS disassembly around the PC; click a line to toggle a breakpoint, right-click to show in hex", "keys": {"lines": "lines shown (64)", "lines_before": "lines above the PC (16)"}},

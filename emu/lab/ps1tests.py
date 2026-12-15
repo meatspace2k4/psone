@@ -44,7 +44,7 @@ def main():
             if name.startswith('cpu/'):  # these provoke exceptions and odd accesses on purpose
                 del env['PSX_FAILFAST']
             try:
-                p = subprocess.run([EMU, BIOS, a.disc, out, str(a.fields)], env=env, capture_output=True, text=True,
+                p = subprocess.run(['nice', '-n', '15', EMU, BIOS, a.disc, out, str(a.fields)], env=env, capture_output=True, text=True,
                                    timeout=600)
                 rc, err = p.returncode, p.stderr
             except subprocess.TimeoutExpired:

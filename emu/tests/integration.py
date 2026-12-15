@@ -16,7 +16,8 @@ Checkpoints (field numbers measured on this BIOS + disc; windows leave room for 
   exec         tty shows "Execute !" (BIOS starts the game EXE) by field 1500
   audio        SPU output non-silent after the pre-roll
   no_stall     after the game starts, the sampled PC (every 60 fields) never stays inside one
-               512-byte window for 1200 fields while the kernel prints nothing new
+               512-byte window for 1200 fields while the kernel prints nothing new, the display is not
+               flipped and the picture does not change (a game idling in its VSync wait is not a stall)
   live_screen  after the game starts, the displayed picture (hashed every 60 fields) neither stays
                identical nor stays black for more than --frozen fields (default 900, 15 s)
   survive      reaches --fields without a FAILFAST fault or crash
@@ -133,7 +134,7 @@ def main():
 
     screen = []  # (field, hash, black) after the game starts
     for line in p.stderr:
-        m = re.match(r'frame (\d+) pc=([0-9a-f]+)(?: hash=([0-9a-f]+) black=(\d))?', line)
+        m = re.match(r'frame (\d+) pc=([0-9a-f]+)(?: hash=([0-9a-f]+) black=(\d))?(?: flips=(\d+))?', line)
         if m and m.group(3) and 'exec' in done:
             field = int(m.group(1))
             screen.append((field, m.group(3), m.group(4) == '1'))
@@ -155,10 +156,13 @@ def main():
             if failed:
                 break
             if 'exec' in done:
-                samples.append((field, pc, tty_len_at.get(field, 0)))
+                # a stall is the PC parked in one window AND no display flips AND an unchanged picture AND
+                # no kernel output; a game idling in its VSync wait keeps flipping and drawing
+                samples.append((field, pc, tty_len_at.get(field, 0), m.group(5), m.group(3)))
                 last = samples[-21:]  # 20 intervals of 60 fields = 1200 fields
                 if len(last) == 21 and max(s[1] for s in last) - min(s[1] for s in last) < 512 \
-                        and last[0][2] == last[-1][2]:
+                        and last[0][2] == last[-1][2] and last[0][3] == last[-1][3] \
+                        and len({s[4] for s in last}) == 1:
                     fail(f'no_stall: PC stuck near {last[-1][1]:08x} from field {last[0][0]} to {last[-1][0]}')
                     break
     rc = p.wait()

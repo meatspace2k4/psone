@@ -63,7 +63,7 @@ namespace psone {
         log.clear();
         link().disconnect();
         machine = Machine{};
-        if (s.debugPort) {
+        if (s.debugPort && debugPolling) {
             std::string err;
             if (link().connect(s.debugPort, err)) machine.status = "Attached to port " + std::to_string(s.debugPort);
             else machine.status = err;
@@ -78,13 +78,34 @@ namespace psone {
         if (now - lastRefresh < std::chrono::milliseconds(200)) return;
         lastRefresh = now;
         machine.invalidate();
-        if (link().connected()) {
+        // after a rewind the emulator process changes and connections drop: reconnect to the same port
+        if (debugPolling && !link().connected() && !session.empty()) {
+            for (const auto &s : listSessions())
+                if (s.id == session && s.debugPort) { std::string err; link().connect(s.debugPort, err); }
+        }
+        if (!debugPolling) {
+            // not debugging: don't hold a connection to the emulator at all (every request costs it time)
+            if (link().connected()) link().disconnect();
+            machine.status = "Debugger polling off (Debug menu)";
+        }
+        if (debugPolling && link().connected()) {
             for (auto &e : link().takeEvents()) {
-                if (e.value("event", "") == "stopped")
+                std::string ev = e.value("event", "");
+                if (ev == "stopped" && e.value("reason", "") == "crash")
+                    machine.status = "CRASH: " + e.value("what", "") + " at " + e.value("pc", "") + " (addr " +
+                                     e.value("addr", "") + "), field " + std::to_string(e.value("field", 0));
+                else if (ev == "stopped")
                     machine.status = "Stopped (" + e.value("reason", "") + ") at " + e.value("pc", "") + ", field " +
                                      std::to_string(e.value("field", 0));
+                else if (ev == "rewound") {
+                    machine.status = "Rewound to snapshot " + std::to_string(e.value("snapshot", 0)) + " (field " +
+                                     std::to_string(e.value("field", 0)) + ")";
+                    link().disconnect();
+                }
+                if (ev == "stopped" && e.value("reason", "") == "crash") machine.crash = e;
                 machine.events.push_back(std::move(e));
             }
+            if (!link().connected()) return;
             if (auto r = link().request("regs"); r && r->value("ok", false)) {
                 machine.regs = *r;
                 machine.stopped = r->value("stopped", false);
@@ -93,6 +114,8 @@ namespace psone {
             }
             if (auto r = link().request("break_list"); r && r->value("ok", false))
                 machine.breakpoints = r->value("breakpoints", nlohmann::json::array());
+            if (auto r = link().request("snapshot_list"); r && r->value("ok", false))
+                machine.snapshots = r->value("snapshots", nlohmann::json::array());
         }
         if (session.empty()) return;
         std::ifstream f(observatoryRoot() / "bus" / session / "events.jsonl");

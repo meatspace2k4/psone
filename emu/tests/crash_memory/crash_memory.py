@@ -72,15 +72,21 @@ def _addr(name, base=None):
     w = f['where']
     if 'global' in w:
         return int(w['global'], 16)
-    return base + int(w['player'], 16)
+    # player / object / entry / spawn: an offset from the base the caller passes
+    (off,) = w.values()
+    return base + int(off, 16)
 
 
 def get(ram, name, base=None):
     """read one confirmed field as the registry describes it"""
     f = FIELDS[name]
     a = _addr(name, base) & 0x1FFFFF
+    if f.get('deref'):
+        a = struct.unpack_from('<I', ram, a)[0] & 0x1FFFFF
     kind = f['read']
-    if kind == 'u16':
+    if kind == 'u8':
+        v = ram[a]
+    elif kind == 'u16':
         v = struct.unpack_from('<H', ram, a)[0]
     elif kind == 'i32':
         v = struct.unpack_from('<i', ram, a)[0]
@@ -91,6 +97,48 @@ def get(ram, name, base=None):
     if 'shift' in f:
         v >>= f['shift']
     return v
+
+
+_EID_CHARS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_!'
+
+
+def _eid_name(e):
+    return ''.join(_EID_CHARS[(e >> s) & 63] for s in (25, 19, 13, 7, 1))
+
+
+def _is_ptr(p):
+    return 0x80000000 <= p < 0x80200000
+
+
+def objects(ram):
+    """every live GOOL object: walk the object lists (each a tree of siblings and children)"""
+    lists = FIELDS['object_lists']
+    head = _addr('object_lists')
+    out, seen = [], set()
+
+    def visit(o, lst, parent):
+        while _is_ptr(o) and o not in seen:
+            seen.add(o)
+            code = get(ram, 'obj_code', o)
+            name = _eid_name(get(ram, 'entry_name', code)) if _is_ptr(code) else None
+            ob = {'addr': o, 'list': lst, 'name': name,
+                  'gool_type': get(ram, 'entry_gool_type', code) if _is_ptr(code) else None,
+                  'x': get(ram, 'obj_pos_x', o), 'y': get(ram, 'obj_pos_y', o), 'z': get(ram, 'obj_pos_z', o)}
+            if parent:
+                ob['parent'] = parent
+            sp = get(ram, 'obj_spawn', o)
+            if _is_ptr(sp):
+                ob['entity_id'] = get(ram, 'spawn_entity_id', sp)
+                ob['subtype'] = get(ram, 'spawn_subtype', sp)
+            out.append(ob)
+            visit(get(ram, 'obj_child', o), lst, o)
+            o = get(ram, 'obj_next', o)
+
+    for i in range(lists['count']):
+        h = head + i * lists['stride']
+        if struct.unpack_from('<I', ram, h & 0x1FFFFF)[0] == lists['tag']:
+            visit(struct.unpack_from('<I', ram, (h + lists['first_offset']) & 0x1FFFFF)[0], i, None)
+    return out
 
 
 def _level_name(lid):
@@ -141,6 +189,30 @@ def read_state(ram):
         'life': life,
         'alive': life == 'alive',
     }
+    floor = get(ram, 'floor_y', p)
+    if life == 'alive' and str(floor) in FIELDS['floor_y']['values']:
+        st['crash']['height_above_floor'] = None
+        st['crash']['over_pit'] = True
+    elif life == 'alive':
+        st['crash']['over_pit'] = False
+    if life == 'dying':
+        cause = FIELDS['death_state']['values'].get(str(get(ram, 'death_state', p)), 'unknown')
+        st['crash']['death_cause'] = cause
+        k = get(ram, 'last_contact', p)
+        if cause == 'enemy' and _is_ptr(k):
+            code = get(ram, 'obj_code', k)
+            name = _eid_name(get(ram, 'entry_name', code)) if _is_ptr(code) else None
+            st['crash']['killed_by'] = FIELDS['enemy_kind']['values'].get(name, name)
+    objs = objects(ram)
+    st['objects'] = [{k: v for k, v in o.items() if k not in ('addr', 'parent')} for o in objs if 'parent' not in o]
+    ck = FIELDS['crate_kind']
+    st['crates'] = [{'entity_id': o.get('entity_id'), 'kind': ck['values'].get(str(o.get('subtype')), 'unknown'),
+                     'subtype': o.get('subtype'), 'x': o['x'], 'y': o['y'], 'z': o['z']}
+                    for o in objs if o['name'] == ck['gool_entry']]
+    ek = FIELDS['enemy_kind']['values']
+    st['enemies'] = [{'kind': ek[o['name']], 'entity_id': o.get('entity_id'), 'x': o['x'], 'y': o['y'], 'z': o['z'],
+                      'alive': True}                  # a defeated enemy's object leaves the lists
+                     for o in objs if o['name'] in ek]
     return st
 
 

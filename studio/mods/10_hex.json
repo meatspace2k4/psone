@@ -1,7 +1,7 @@
 {
   "title": "Hex Editor",
   "type": "hex",
-  "dock": "center",
+  "dock": "right",
   "editable": true,
   "highlights": [
     {"addr": "800566b4", "len": 4, "color": "#3C8CFF60", "label": "player object pointer"},

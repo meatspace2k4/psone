@@ -29,6 +29,14 @@ class Session:
             json.dump(dict(id=sid, kind=kind, title=title, pid=os.getpid(), started=time.time(), **meta), f)
         self.emit('note', f'{kind} session started: {title}')
 
+    @classmethod
+    def existing(cls, session_dir):
+        """emit into a session that another process created (e.g. a long-running emulator host)"""
+        s = cls.__new__(cls)
+        s.dir = session_dir
+        s.id = os.path.basename(session_dir)
+        return s
+
     def set_child(self, pid):
         """Record the emulator's pid so the observatory knows the session is live while it runs."""
         path = os.path.join(self.dir, 'meta.json')
