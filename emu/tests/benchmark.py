@@ -21,6 +21,8 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', '..', 'observatory'))
+import obs  # noqa: E402  observatory bus: text/data for agents, dashboard for humans
 EMU = os.path.join(HERE, '..', 'psx')
 BIOS = os.path.join(HERE, '..', '..', 'BIOS', 'Sony PlayStation DTL-H1001 BIOS v2.0 (1995-05-07)(Sony)(US).bin')
 DISC = '/private/tmp/claude-501/s/591495283247/scratchpad/disc/crash_pvd.bin'
@@ -59,9 +61,18 @@ def main():
     else:
         env['PSX_NORENDER'] = '1'
     say(f'MODE {a.scenario} {"render" if a.render else "norender"} fields={a.fields} out={out}')
+    bus = obs.Session('benchmark', f'{a.scenario}, {a.fields} fields, {"render" if a.render else "norender"}')
+    env['PSX_OBS'] = bus.dir
+    say(f'OBS session {bus.id}')
     t0 = time.time()
     p = subprocess.Popen([EMU, BIOS, DISC, out, str(a.fields)], stderr=subprocess.PIPE, stdout=subprocess.DEVNULL,
                          env=env, text=True)
+    bus.set_child(p.pid)
+    for line in SCRIPTS[a.scenario][:6]:
+        f, b = line.split()
+        if b != 'none':
+            bus.emit('decision', f'Scripted input: hold {b.replace("+", " and ")} from field {f}', field=int(f),
+                     buttons_held={k: 1 for k in b.split('+')})
     tty = os.path.join(out, 'tty.txt')
     started = None
     prev = None
@@ -88,10 +99,14 @@ def main():
             if started is not None:
                 fps.append((field, rate))
                 say(f'FPS field {field} {rate:5.1f} fps{" black" if black else ""}')
+                bus.emit('fps', f'Game running at {rate:.1f} fps at field {field}', field=field, fps=round(rate, 2),
+                         black=black)
         prev = (field, flips)
         if started is None and game_started():
             started = field
             say(f'PASS game started (by field {field})')
+            bus.emit('checkpoint', f'The BIOS started the game (by field {field})', name='game started', ok=True,
+                     field=field)
         if started is not None:
             screen.append((field, h, black))
             span = [s for s in screen if s[0] > field - a.frozen]
@@ -116,6 +131,13 @@ def main():
             f'over {len(live)} windows; {a.fields} fields in {wall:.1f}s wall ({a.fields / 59.94 / wall:.1f}x real time)')
     say(f'FAIL {failed}' if failed else f'PASS {a.scenario} ran {a.fields} fields without a crash')
     say(f'RESULT {"FAIL" if failed else "PASS"} out={out}')
+    if failed:
+        bus.emit('fail', f'Benchmark failed: {failed}', reason=failed)
+    bus.emit('checkpoint', f'{a.scenario}: {"failed: " + failed if failed else f"ran {a.fields} fields without a crash"}',
+             name='survive', ok=not failed)
+    bus.emit('result', f'{a.scenario} {"FAIL" if failed else "PASS"}'
+             + (f'; median {statistics.median(live):.1f} fps' if live else ''), ok=not failed,
+             fps_median=statistics.median(live) if live else None)
     sys.exit(1 if failed else 0)
 
 

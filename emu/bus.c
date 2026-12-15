@@ -147,7 +147,8 @@ static void dma_run(int ch) {
         return;
     }
     u32 words;
-    if (sync == 0) words = (bcr[ch] & 0xffff) ? (bcr[ch] & 0xffff) : 0x10000;
+    /* channel 6 (OTC) always counts BCR[15:0] words, whatever its sync bits say */
+    if (sync == 0 || ch == 6) words = (bcr[ch] & 0xffff) ? (bcr[ch] & 0xffff) : 0x10000;
     else words = (bcr[ch] & 0xffff) * (bcr[ch] >> 16);
     if (ch == 6) {
         for (u32 i = 0; i < words; i++) {
@@ -252,9 +253,11 @@ static void io_write(u32 a, u32 v, int size) {
         if (r == 0) madr[ch] = v & 0xffffff;
         else if (r == 4) bcr[ch] = v;
         else if (r == 8) {
-            chcr[ch] = v;
+            /* writable bits (ps1-tests dma/otc-test, psx-spx): OTC only start/trigger/bit30 and reads bit 1 as 1 */
+            chcr[ch] = ch == 6 ? (v & 0x51000000u) | 2u : (v & 0x71770703u);
+            v = chcr[ch];
             int sync = (v >> 9) & 3;
-            if ((v & 0x01000000) && (sync != 0 || (v & 0x10000000)) && (dpcr & (8u << (ch * 4))))
+            if ((v & 0x01000000) && ((sync != 0 && ch != 6) || (v & 0x10000000)) && (dpcr & (8u << (ch * 4))))
                 dma_run(ch);
         }
         return;
@@ -352,7 +355,7 @@ u32 bus_read(u32 addr, int size) {
     if (a >= 0x1fc00000 && a < 0x1fc80000) { memcpy(&v, bios + (a - 0x1fc00000), size); return v; }
     if (a >= 0x1f800000 && a < 0x1f800400) { memcpy(&v, scratch + (a & 0x3ff), size); return v; }
     if (a >= 0x1f801000 && a < 0x1f803000) {
-        if (a >= 0x1f802000) return 0; /* expansion 2 */
+        if (a >= 0x1f802000) return size == 4 ? 0xffffffffu : size == 2 ? 0xffffu : 0xffu; /* expansion 2: open bus */
         u32 r = io_read(a, size);
         return size == 4 ? r : size == 2 ? (r & 0xffff) : (r & 0xff);
     }

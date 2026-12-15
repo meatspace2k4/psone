@@ -507,11 +507,11 @@ void gpu_gp0(u32 v) {
         return;
     }
     if (polyline) {
-        if ((v & 0xf000f000) == 0x50005000 && fifo_n >= 3) { polyline = 0; fifo_n = 0; return; }
+        /* the terminator is recognised wherever a vertex (or, shaded, a vertex colour) may follow the first vertex */
+        if ((v & 0xf000f000) == 0x50005000 && fifo_n >= 2) { polyline = 0; fifo_n = 0; return; }
         fifo[fifo_n++] = v;
         int gour = (cmd >> 28) & 1;
-        int per = gour ? 2 : 1;
-        int need = 1 + per * 2;
+        int need = gour ? 4 : 3; /* shaded: colour0+cmd, xy0, colour1, xy1; flat: colour+cmd, xy0, xy1 */
         if (fifo_n == need) {
             Vtx a, b;
             u32 c0 = fifo[0] & 0xffffff, c1 = gour ? fifo[2] & 0xffffff : c0;

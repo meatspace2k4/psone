@@ -1,0 +1,44 @@
+# bus.c changes proposed by the lab loop (bus.c is owned by the main session; apply by hand or `patch -p0`).
+#
+# 1. DMA6 (OTC) behaves as on console (DuckStation dma.cpp, verified by ps1-tests dma/otc-test.exe, which
+#    fails 13 assertions today): only CHCR bits 24, 28, 30 are writable, bit 1 (address step backwards) reads
+#    as 1, the channel starts only with the start/trigger bit 28, and the word count is always BCR[15:0]
+#    (sync mode bits are ignored). Other channels: CHCR writable mask 0x71770703.
+# 2. Expansion region 2 (0x1f802000-0x1f802fff) reads open bus 0xffffffff on console
+#    (ps1-tests cpu/io-access-bitwidth.exe: EXPANSION2 reads 0xffffffff at all widths).
+#
+# Not in this patch (bigger, for the main session to judge): GP0 FIFO back-pressure on CPU writes
+# (gpu/bandwidth.exe: 400 full-screen fills cost the CPU ~70 hblanks here vs 1216 on console), SyncMode 1
+# per-block overhead (dma/chopping.exe: 22819 cycles for 2048 one-word blocks on console vs 2229 here), and
+# self-referencing GPU linked lists (console never completes; here the 0x100000-node guard completes them).
+--- bus.c
++++ bus.c
+@@ -147,9 +147,10 @@
+         return;
+     }
+     u32 words;
+-    if (sync == 0) words = (bcr[ch] & 0xffff) ? (bcr[ch] & 0xffff) : 0x10000;
++    if (sync == 0 || ch == 6) words = (bcr[ch] & 0xffff) ? (bcr[ch] & 0xffff) : 0x10000;
+     else words = (bcr[ch] & 0xffff) * (bcr[ch] >> 16);
+     if (ch == 6) {
+         for (u32 i = 0; i < words; i++) {
+@@ -252,9 +253,11 @@
+         if (r == 0) madr[ch] = v & 0xffffff;
+         else if (r == 4) bcr[ch] = v;
+         else if (r == 8) {
+-            chcr[ch] = v;
++            chcr[ch] = ch == 6 ? (v & 0x51000000u) | 2u : (v & 0x71770703u);
++            v = chcr[ch];
+             int sync = (v >> 9) & 3;
+-            if ((v & 0x01000000) && (sync != 0 || (v & 0x10000000)) && (dpcr & (8u << (ch * 4))))
++            if ((v & 0x01000000) && ((sync != 0 && ch != 6) || (v & 0x10000000)) && (dpcr & (8u << (ch * 4))))
+                 dma_run(ch);
+         }
+         return;
+@@ -352,6 +355,6 @@
+     if (a >= 0x1f800000 && a < 0x1f800400) { memcpy(&v, scratch + (a & 0x3ff), size); return v; }
+     if (a >= 0x1f801000 && a < 0x1f803000) {
+-        if (a >= 0x1f802000) return 0; /* expansion 2 */
++        if (a >= 0x1f802000) return size == 4 ? 0xffffffffu : size == 2 ? 0xffffu : 0xffu; /* expansion 2: open bus */
+         u32 r = io_read(a, size);
+         return size == 4 ? r : size == 2 ? (r & 0xffff) : (r & 0xff);

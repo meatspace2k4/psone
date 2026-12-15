@@ -13,6 +13,49 @@ Runs: `lab/run.sh <outdir> <fields>` (headless, fail-fast; `PSX_BIN` picks the b
   PC-window stall checks false-positive here; the picture-hash check (integration.py live_screen) is the
   correct signal.
 
+## 3. Hardware reference suite (JaCzekanski/ps1-tests build-158)
+- Tooling: `PSX_EXE=<exe>` sideload (cpu.c `sideload_exe`, hooked at the shell entry 0x80030000 like
+  DuckStation fast boot), `PSX_VRAMDUMP=<path>` (gpu.c, raw VRAM at exit), `lab/ps1tests.py [filter]`
+  compares tty with psx.log and VRAM with vram.png (diff.png/got.png per test).
+  Binaries in scratchpad/dl/ps1tests, sources fetched as needed to scratchpad/dl/ps1src.
+- Baseline (before fixes): GTE test-all 1150/1150 and gte-fuzz pass; GPU clipping/quad/rectangles/
+  texture-overflow/mask-bit pass. Failing: triangle (26k px, 1-LSB Gouraud), uv-interpolation (23k px, UV
+  rounding), lines (1314 px), vram-to-vram-overlap (3335 px), gp0-e1 (5 cases), texture-flip, clut-cache.
+- gpu.c fixes, each now exact against the console capture:
+  - Triangles: barycentric per-pixel evaluation replaced by the hardware DDA (Mednafen/DuckStation):
+    vertex sort, 32.32 edge walk, 12.12 attribute steps from the top-left vertex with half-unit bias.
+    triangle.exe and uv-interpolation.exe exact. (UV rounding was truncating: textures sampled half a
+    texel off along every polygon.)
+  - Lines: hardware line walk (32.32 fixed point, rounding away from zero, always left to right, .12
+    colour steps). Polylines: shaded polylines needed 4 words per segment, not 5 (every shaded polyline
+    was mis-parsed and swallowed following commands); terminator accepted after the first vertex.
+    lines.exe: 1314 -> 64 px, the rest is the test's uninitialised 4th vertex colour.
+  - Dithering follows DuckStation FillDrawCommand: polygons dither when shaded or texture-blended,
+    lines always follow the bit, rectangles never.
+  - VRAM->VRAM copy runs right to left within a row when the destination overlaps the source to the right.
+  - GPUSTAT bits 0-10 report the raw E1h bits (texture depth 3 stays 3); texture disable needs GP1(09).
+- Not fixed, logged: texture-flip (x-flipped rectangles are one texel off on console: first texel is
+  U0+1; DuckStation doesn't model it either), clut-cache (no CLUT cache model), transparency.exe differs
+  only outside the test area (console VRAM power-on contents). CPU tests that provoke faults stop under
+  FAILFAST by design. MDEC is unimplemented (MDEC log tests differ; Crash does not use MDEC).
+- Timing gaps (bus.c / GPU cost model): GP0 writes have no FIFO back-pressure, so a CPU stream of draw
+  commands costs nothing (bandwidth.exe: fills/rects 15000 MB/s vs 80-800 on console); DMA chopping
+  per-block overhead; self-referencing GPU linked lists terminate (console: never finishes); OTC channel
+  6 ignores sync mode and has fixed CHCR bits. See lab/bus.c.patch.
+
+## 4. Attract-mode visuals (fields ~2300, ~5400, ~5990)
+- ND logo black box at ~2300: frame-by-frame it is the letter-by-letter reveal (box shrinks as letters
+  appear, final logo complete), not a fill/mask bug.
+- Cyan regions at 5399/5401 (PSX_PRIMLOG): the primitives are opcode 34h (Gouraud textured, opaque) with
+  vertex colours 00FFFFh (R=0,G=B=255) from the game, modulating a 4-bit texture: bright cyan is what
+  those vertex colours produce; transparency.exe and the GTE suites pass. The UV rounding fix (section 3)
+  shifts texel sampling on all such polygons.
+
+## Regression status after sections 2-4
+- `tests/integration.py --fields 8000`: PASS (norender, 2.6x real time) and `--render`: PASS (2.1x).
+  Boot: 8003f080 at field 191, 8003f34c at 689, "Execute !" present. Rendered run reaches the title
+  menu (~3150) and the attract intro cutscene and its LOADING screen (~7600), no FAILFAST.
+
 ## 2. ReadN/ReadS always re-seeked to the last Setloc (cdrom.c)
 - Not triggered by this disc's boot path (it always sends Setloc, Setmode, ReadN), found while reading
   DuckStation CDROM::BeginReading.
