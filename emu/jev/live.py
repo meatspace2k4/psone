@@ -39,7 +39,9 @@ from jev import Jev  # noqa: E402
 from brain import AHEAD, CLOSE, SIDE, nearby  # noqa: E402,F401  (score.py imports these from here)
 
 TICK = 2 * core.FIELD_S
-SPIN_REACH = 120000          # enemy this close across the ground (x and z): spin now, and again while it stays close
+# Measured (level start, up held): the crab knocks Crash back at 137k (x and z) and he dies; the spin has to be out
+# before that. 3 fields of closing (~9.2k each) cover the controller's pass and the pad read.
+SPIN_REACH = 165000          # enemy this close across the ground (x and z): spin now, and again while it stays close
 SPIN_FIELDS = 12             # a spin, then free to spin again
 # Jev's control, pressed the moment the answer arrives. Every request carries the screen, Crash's motion, all that is
 # coming up (with fields counted from when the answer takes effect) and the deaths recorded near here before, with
@@ -55,6 +57,35 @@ CONTROL = {
                 'comes within reach.',
     },
 }
+JUDGMENTS = {
+    'gap': {'type': 'noul', 'instructions': 'Is there a gap, pit or step up in the path in front of Crash, in `now.ahead` '
+                                            'and `now.ground_ahead`?',
+            'criteria': {'true': 'The ground in front of Crash breaks off into a hole or water, or rises in a ledge '
+                                 'or step he would have to jump onto.',
+                         'false': 'The ground in front of Crash continues flat or gently sloped.'}},
+    'crab': {'type': 'noul', 'instructions': 'Is there a crab on the path in front of Crash in `now.ahead`?',
+             'criteria': {'true': 'A crab (a small red-orange creature with claws) is on the path ahead of Crash.',
+                          'false': 'The path ahead of Crash has no crab on it.'}},
+    'crate': {'type': 'noul', 'instructions': 'Is there a wooden crate on the path in front of Crash in `now.ahead`?',
+              'criteria': {'true': 'A wooden crate sits on the path ahead of Crash, where he would run into it.',
+                           'false': 'No wooden crate is on the path ahead of Crash.'}},
+}
+STEP_SIDE_Q = {
+    'type': 'choice',
+    'instructions': 'Where is the ledge in front of Crash lowest: straight ahead of him, to his left or to his right? '
+                    'Use `now.ground_ahead`, `now.ground_ahead_left`, `now.ground_ahead_right` and the pictures.',
+    'criteria': {
+        'straight_ahead': 'The ground straight ahead of Crash (`now.ground_ahead`) rises least, or no side is lower.',
+        'left': 'The ground ahead on his left (`now.ground_ahead_left`) rises less than straight ahead.',
+        'right': 'The ground ahead on his right (`now.ground_ahead_right`) rises less than straight ahead.',
+    },
+}
+SIDE_DX = 160000             # the left/right lines Jev is shown: this far across in x (left = -x, route.DIRS)
+STEP_CLEAR = 220000          # measured: a held jump from standing rises 241k (stair foot, snapshot 2); 20k margin
+STEP_LOOK = (40000, 130000)  # a ledge this far ahead on Crash's own line is jumped from where he stands
+JUMP_HOLD_FIELDS = 40        # measured: the held jump onto a stair lands at field 38
+STUCK_FIELDS = 12            # on the ground, up held, z unchanged this long: blocked
+SEEN_FIELDS = 120            # a yes from Jev counts for this long (its picture's field to now)
 DIRECTIONS = {'forward': ['up'], 'forward_left': ['up', 'left'], 'forward_right': ['up', 'right'],
               'left': ['left'], 'right': ['right'], 'back': ['down'], 'no_direction': []}
 BUTTONS = {'no_button': None, 'jump': 'cross', 'spin': 'square'}
@@ -249,18 +280,16 @@ def main():
                 if rel and t0 >= rel[0]:
                     emu2.pad(rel[1])
                     ctl['release'] = None
-                # the pad: exactly the buttons Jev chose last, held until its next answer. A jump starts on a press,
-                # so 'jump' chosen while Crash stands on the ground with X already held is a fresh press: X is let
-                # go for one pass and pressed again
-                want = ctl.get('buttons')
-                if want and 'cross' in want and ctl.get('pressed') == want and ctl.get('ground_with_x', 0) >= 2:
-                    emu2.pad('+'.join(b for b in want.split('+') if b != 'cross') or 'none')
-                    ctl['pressed'] = None
-                    ctl['ground_with_x'] = 0
-                elif want and want != ctl.get('pressed'):
-                    emu2.pad(want)
-                    ctl['pressed'] = want
                 field = emu2.req(cmd='hello')['field']
+                ctl['field'] = field
+                fpp = ctl.setdefault('fpp', [])          # fields between this pass and the previous one
+                if 'last_pass' in ctl:
+                    fpp.append(field - ctl['last_pass'])
+                ctl['last_pass'] = field
+                if len(fpp) >= 200:
+                    bus.emit('note', f'controller: {len(fpp)} passes, fields per pass mean '
+                                     f'{sum(fpp) / len(fpp):.2f}, max {max(fpp)}')
+                    fpp.clear()
                 p = int.from_bytes(emu2.mem(reflex.ptr_addr, 4), 'little')
                 if 0x80000000 <= p < 0x80200000:
                     x, y, z = struct_pos(emu2, p)
@@ -289,6 +318,7 @@ def main():
                             brain._save(DEATHS_PATH, deaths)
                     dying = now_dying
                     if not dying:
+                        act_on(field, x, y, z, on_ground, t0)
                         # speeds per field: position change divided by the fields since the last reading (one pass
                         # of this loop takes several fields)
                         df = max(1, field - prev.get('field', field - 1))
@@ -315,13 +345,110 @@ def main():
                 bus.emit('note', f'controller: {str(e)[:160]}')
             time.sleep(max(0.0, core.FIELD_S - (time.time() - t0)))
 
+    # The decision table. Jev judges the picture; code acts on those judgments at the spot measured from RAM.
+    #   Jev saw a gap or step ahead (yes within SEEN_FIELDS) + Crash on the ground inside that pit's or step's
+    #       take-off window (level data)                                          -> jump, held for the planned time
+    #   Jev saw a crab in the path (yes within SEEN_FIELDS) + a crab within SPIN_REACH (RAM)      -> spin
+    #   Jev saw a crate in the way (yes within SEEN_FIELDS) + a crate at his height within reach  -> spin
+    #   otherwise                                                                                 -> run forward
+    act_state = {'done': set(), 'last_z': None}
+
+    def seen(key, field):
+        return field - ctl.get('seen_' + key, -10 ** 9) <= SEEN_FIELDS
+
+    def act_on(field, x, y, z, on_ground, t0):
+        st_ = act_state
+        if st_['last_z'] is not None and z > st_['last_z'] + 300000:
+            st_['done'].clear()                       # respawned behind: every take-off ahead is armed again
+        st_['last_z'] = z
+        if t0 < ctl['until']:
+            return                                    # a jump or spin in progress
+        for hz in items:
+            if hz.get('zwin') is None or hz['i'] in st_['done']:
+                continue
+            z0, z1 = hz['zwin']
+            if hz['kind'] == 'step':
+                # a step can be jumped from anywhere short of its edge (rise < the 241k jump apex): against the wall
+                # Crash runs in place, and a window that had closed there left him stuck (item 5, z 25957632)
+                z1 = min(z1, hz['z_edge'])
+            if z < z1 - 50000:
+                st_['done'].add(hz['i'])
+                continue
+            if z > z0 + RUN_PER_FIELD:
+                break                                 # not there yet
+            if on_ground and seen('gap', field):
+                st_['done'].add(hz['i'])
+                fields = 2 * (hz['frames'] if hz['hold'] == 99 else hz['hold'])
+                hold('up+cross', fields)
+                ctl['pressed'] = 'up+cross'
+                ctl['last_control'] = {'control': 'jump', 'field': field}
+                bus.emit('decision', f'jump: Jev saw a {hz["kind"]} ahead, at the take-off spot',
+                         buttons_held={'up+cross': fields})
+                return
+            break
+        # A ledge just ahead on the line Crash actually runs (level data at his own x), low enough for a jump from
+        # where he stands, and Jev saw a step: jump. The route's windows are along the path centre line, which he
+        # does not follow (stairs: 85k there, 199k under him).
+        if on_ground and seen('gap', field):
+            for d in range(STEP_LOOK[0], STEP_LOOK[1] + 1, 10000):
+                tops = [t for t, k in T.surfaces(x, z - d) if k == 'ground']
+                if tops and min(tops) - y > 45000:
+                    if min(tops) - y <= STEP_CLEAR:
+                        hold('up+cross', JUMP_HOLD_FIELDS)
+                        ctl['pressed'] = 'up+cross'
+                        ctl['last_control'] = {'control': 'jump', 'field': field}
+                        bus.emit('decision', f'jump: Jev saw a step ahead, ledge {min(tops) - y} above his feet '
+                                             f'{d} ahead', buttons_held={'up+cross': JUMP_HOLD_FIELDS})
+                        return
+                    break
+        # Blocked (on the ground, z unchanged): move to the side Jev judged the ledge lowest on, then on.
+        if on_ground and st_.get('still_z') is not None and abs(z - st_['still_z']) < 1000:
+            st_['still'] = st_.get('still', 0) + 1
+        else:
+            st_['still'], st_['still_z'] = 0, z
+        side = ctl.get('side')
+        if st_['still'] >= STUCK_FIELDS and side and field - side[1] <= SEEN_FIELDS and side[0] in ('left', 'right'):
+            st_['still'] = 0
+            hold(side[0], 16)
+            ctl['pressed'] = side[0]
+            ctl['last_control'] = {'control': side[0], 'field': field}
+            bus.emit('decision', f'move {side[0]}: blocked, Jev judged the ledge lowest on the {side[0]}',
+                     buttons_held={side[0]: 16})
+            return
+        # no on-ground test for a spin: running down the beach slope Crash is off the ground 2 fields in 3 (measured),
+        # and a spin works in the air
+        for o in ctl.get('snap', {}).get('objects', []):
+            d = ((o['x'] - x) ** 2 + (o['z'] - z) ** 2) ** 0.5
+            if d >= SPIN_REACH or z - o['z'] < -60000:
+                continue
+            if (o['kind'] == 'enemy' and seen('crab', field)) or \
+                    (o['kind'] == 'crate' and abs(o['y'] - y) < 60000 and seen('crate', field)):
+                hold('up+square', 4)
+                ctl['until'] = time.time() + SPIN_FIELDS * core.FIELD_S
+                ctl['pressed'] = 'up+square'
+                ctl['last_control'] = {'control': 'spin', 'field': field}
+                bus.emit('decision', f'spin: Jev saw a {"crab" if o["kind"] == "enemy" else "crate"} ahead, '
+                                     f'{d:.0f} away', buttons_held={'spin': 1})
+                return
+        if ctl.get('pressed') != 'up':
+            emu2.pad('up')
+            ctl['pressed'] = 'up'
+
     def struct_pos(e2, addr):
         b = e2.mem(addr + reflex.o_pos, 12)
         return [int.from_bytes(b[i:i + 4], 'little', signed=True) for i in (0, 4, 8)]
 
+    T = terrain.get()                     # before the controller starts: act_on reads it
     threading.Thread(target=controller, daemon=True).start()
 
-    T = terrain.get()
+    def side_ground(snap, dx):
+        """the level's ground on a line SIDE_DX to one side of Crash, every 100k ahead, vs his feet"""
+        x, y, z = snap['x'] + dx, snap['y'], snap['z']
+        out = []
+        for d in range(0, 500001, 100000):
+            g = [t for t, k in T.surfaces(x, z - d) if k == 'ground']
+            out.append({'ahead': d, 'ground_height_vs_crash_feet': (min(g) - y) if g else None})
+        return out
 
     def jev_state(snap, latency):
         """raw observations only: the pictures, Crash's motion, the ground ahead from the level data, the objects
@@ -383,18 +510,19 @@ def main():
                 newest_sent_used = sent_at
                 latency = max(1, snap['field'] - sent_at)
                 box = core.crash_box(answers, box)
-                dr = (answers.get('direction') or {}).get('choice')
-                bt = (answers.get('button') or {}).get('choice')
-                if not dr or not bt:
-                    continue
-                # Jev's answer goes to the pad as it is: d-pad direction plus button, held until the next answer
-                buttons = '+'.join([b for b in DIRECTIONS[dr]] + ([BUTTONS[bt]] if BUTTONS[bt] else [])) or 'none'
-                ctl['buttons'] = buttons
-                ch = f'{dr} + {bt}'
-                ctl['last_control'] = {'control': buttons, 'field': snap['field']}
-                bus.emit('jev', f'Jev: {ch}', field=snap['field'], chosen=ch, buttons_held={buttons: 1})
-                log.write(json.dumps({'n': n, 'sent_at': sent_at, 'latency': latency, 'answers': answers,
-                                      'control': ch}) + '\n')
+                # Jev's judgments: a yes (>= core.YES) is remembered with the field its picture was taken
+                said = {}
+                for key in ('gap', 'crab', 'crate'):
+                    p_ = core.noul(answers, key)
+                    said[key] = round(p_, 2)
+                    if p_ >= core.YES:
+                        ctl['seen_' + key] = sent_at
+                sd = (answers.get('step_side') or {}).get('choice')
+                if sd:
+                    ctl['side'] = (sd, sent_at)
+                ch = ', '.join(f'{k} {v:.2f}' for k, v in said.items()) + f', step_side {sd}'
+                bus.emit('jev', f'Jev: {ch}', field=snap['field'], answers={k: {'noul': v} for k, v in said.items()})
+                log.write(json.dumps({'n': n, 'sent_at': sent_at, 'latency': latency, 'answers': answers}) + '\n')
                 log.flush()
                 n += 1
             if not snap:
@@ -402,8 +530,9 @@ def main():
                 continue
             if snap['field'] - last_refresh >= REFRESH_FIELDS:
                 last_refresh = snap['field']
-                st = read_state(emu.full_ram())
-                reflex.refresh(emu.full_ram())
+                ram = emu.full_ram()              # one 2 MB read: each one holds the emulator for its reply
+                st = read_state(ram)
+                reflex.refresh(ram)
                 c = st.get('crash', {})
                 if c.get('life') == 'dying' and not was_dying:
                     bus.emit('fail', f'died ({"enemy" if c.get("killed_by") else "pit"}), z {c.get("z")}')
@@ -433,8 +562,18 @@ def main():
                 publish(bus.dir, 'jev_now.ppm', frame)
                 publish(bus.dir, 'jev_ahead.ppm', crop)
                 pending.append((snap['field'], pool.submit(
-                    jev.request, jev_state(snap, latency),
-                    {'direction': DIRECTION_Q, 'button': BUTTON_Q, 'crash_box': core.QUESTIONS['crash_box']},
+                    # ground_ahead: the level file's ground in front of Crash (pit_floor_only = a pit). The pits on
+                    # this beach are dark bands Jev can't tell from shadow in the picture alone (gap 0.47 at the
+                    # first pit's edge from the picture; 0.81 with this added)
+                    jev.request, {'game': core.STATE_GAME, 'how_the_game_works': mechanics.RULES_FOR_JEV,
+                                  'now': {'frame': 'slot-now', 'ahead': 'slot-ahead',
+                                          'ground_ahead': jev_state(snap, latency)['now']['ground_ahead'],
+                                          'ground_ahead_left': side_ground(snap, -SIDE_DX),
+                                          'ground_ahead_right': side_ground(snap, SIDE_DX)}},
+                    # crash_visible: core.crash_box() keeps Jev's box only with this yes; without it the ahead
+                    # crop fell back to the middle of the screen, Crash's own body, and never showed the ground ahead
+                    dict(JUDGMENTS, crash_box=core.QUESTIONS['crash_box'],
+                         crash_visible=core.QUESTIONS['crash_visible'], step_side=STEP_SIDE_Q),
                     {'slot-now': frame, 'slot-ahead': crop})))
             time.sleep(max(0.0, core.FIELD_S - (time.time() - t_tick)))
         bus.emit('result', f'{n} controls from Jev, {jev.requests} Jev requests, furthest {best}', ok=True)

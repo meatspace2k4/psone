@@ -32,14 +32,19 @@ static double now_s(void) {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
 }
+static int dbg_wait_readable(double seconds);
+void dbg_poll(void);
+extern int dbg_stopped;
+/* Wait until the field is due, serving debugger requests the moment they arrive (not once per field): the
+   machine is at the same point (end of the field) for every request served here, as it is in dbg_poll(). */
 static void rt_pace(void) {
     double now = now_s();
     if (rt_next == 0 || now - rt_next > 0.25) rt_next = now;   /* start, or fell far behind: don't sprint */
     rt_next += 1001.0 / 60000.0;
-    double wait = rt_next - now;
-    if (wait > 0) {
-        struct timespec ts = {0, (long)(wait * 1e9)};
-        nanosleep(&ts, NULL);
+    for (;;) {
+        double wait = rt_next - now_s();
+        if (wait <= 0 || !realtime || dbg_stopped) return;
+        if (dbg_wait_readable(wait) > 0) dbg_poll();
     }
 }
 
@@ -491,18 +496,25 @@ void dbg_field(void) {
     if (step_fields > 0 && --step_fields == 0) stop("step_fields");
 }
 
+/* sleep up to `seconds`, waking as soon as the listening socket or any debugger has input; >0 when one has */
+static int dbg_wait_readable(double seconds) {
+    if (seconds < 0) seconds = 0;
+    struct timeval tv = {(time_t)seconds, (suseconds_t)((seconds - (double)(time_t)seconds) * 1e6)};
+    if (lsock < 0) { select(0, NULL, NULL, NULL, &tv); return 0; }
+    fd_set rs;
+    FD_ZERO(&rs);
+    int m = lsock;
+    FD_SET(lsock, &rs);
+    for (int i = 0; i < MAXCLI; i++)
+        if (cli[i].fd >= 0) { FD_SET(cli[i].fd, &rs); if (cli[i].fd > m) m = cli[i].fd; }
+    return select(m + 1, &rs, NULL, NULL, &tv);
+}
+
 /* hold the machine while stopped, still serving debuggers */
 void dbg_wait(void) {
     while (dbg_stopped) {
         dbg_poll();
         if (lsock < 0) { dbg_stopped = 0; break; }
-        fd_set rs;
-        FD_ZERO(&rs);
-        int m = lsock;
-        FD_SET(lsock, &rs);
-        for (int i = 0; i < MAXCLI; i++)
-            if (cli[i].fd >= 0) { FD_SET(cli[i].fd, &rs); if (cli[i].fd > m) m = cli[i].fd; }
-        struct timeval tv = {0, 100000};
-        select(m + 1, &rs, NULL, NULL, &tv);
+        dbg_wait_readable(0.1);
     }
 }
