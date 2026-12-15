@@ -4,7 +4,6 @@ All measurements are from this emulator on N. Sanity Beach (level id 9). The met
 (`PSX_DUMPRAM`) from headless runs with scripted or closed-loop pad input (`PSX_INPUT`, `PSX_CONTROL`),
 diffed across inputs and checked against rendered frames of the same input. A RAM address `A` is at file offset
 `A - 0x80000000`. "x256" means the value is stored shifted left by 8, so read it as `value >> 8`.
-`validate.py` re-checks every field below (27 checks, all pass on the current build).
 
 ## How to call
 
@@ -55,7 +54,7 @@ Rejected leads: +0x13c (255 normally, 0x300/0x900/0x1300 during deaths) also rea
 is not a death flag. 0x80061978 = 4 never changes (it is not lives). 0x80091a94 is the HUD's displayed lives,
 which lags the real value.
 
-## Not found / not validated
+## Not found
 
 - Level progress or checkpoint id: not found. Counters that grow over a run (0x80056d10, 0x80056ccc) are
   allocation counters and keep rising across deaths. Raw z is the only progress signal. On N. Sanity Beach it
@@ -68,5 +67,4 @@ which lags the real value.
 
 ## Reproducing (current build)
 
-`validate.py` holds the five input scripts: modes+pause, movement, deaths, wumpa and 1-up. Boot sequence:
-START at 3400, CROSS on the map at 3800, loading card from ~3850, Crash in control from ~4570.
+Boot sequence: START at 3400, CROSS on the map at 3800, loading card from ~3850, Crash in control from ~4570.

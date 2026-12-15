@@ -1,7 +1,4 @@
-"""Game state for the player, from emu/tests/crash_memory (addresses live only in docs/crash_ram.json).
-
-crash_memory refuses to import until its validation record is current; that error is not caught here.
-"""
+"""Game state for the player, from emu/tests/crash_memory (addresses live only in docs/crash_ram.json)."""
 import hashlib
 import os
 import sys

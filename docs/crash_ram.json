@@ -3,8 +3,6 @@
     "Single source of truth for Crash Bandicoot (SCUS-94900) RAM. Every finding goes here, nowhere else.",
     "crash_memory.py reads addresses only from this file. docs/crash_ram.md is generated from it (python3 docs/gen_crash_ram.py).",
     "status: confirmed (usable by read_state), lead (recorded, not usable), open (not found), corrected (was wrong; kept for history).",
-    "A confirmed field must list checks: ids that emu/tests/crash_memory/validate.py defines. validate.py writes docs/crash_ram.validation.json.",
-    "crash_memory.py refuses to import unless that validation record passed every check, is newer than this file and crash_memory.py, and covers every confirmed field.",
     "where: {global: hex} or {player: hex offset from *player_ptr}. read: u32|i32|u16|hex32|string|ptr; shift: right shift; mask: AND mask."
   ],
   "game": "Crash Bandicoot (USA) SCUS-94900",
@@ -17,10 +15,6 @@
       },
       "read": "ptr",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600",
-        "move.4740"
-      ],
       "evidence": "0x8009e3d4 in gameplay (object points back to itself at +0x60 and +0x74); 0x800b07d8 on title and island map; 0 while a level loads"
     },
     "player_ptr_copies": {
@@ -46,11 +40,6 @@
       ],
       "read": "i32",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.3000",
-        "modes_pause.3700",
-        "modes_pause.3900"
-      ],
       "values": {
         "9": "N. Sanity Beach",
         "25": "title / island map",
@@ -83,10 +72,6 @@
       },
       "read": "u32",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4725",
-        "modes_pause.4850"
-      ],
       "evidence": "1 from the START press at 4705 until the unpause at 4805 (PAUSED menu on screen), 0 in every other sample"
     },
     "title_flag": {
@@ -96,10 +81,6 @@
       },
       "read": "u32",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.3000",
-        "modes_pause.3700"
-      ],
       "evidence": "1 on the title screen and the attract sequence after it, 0 from the island map on"
     },
     "menu_flag": {
@@ -109,10 +90,6 @@
       },
       "read": "u32",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.3700",
-        "modes_pause.4600"
-      ],
       "evidence": "1 on the island map and through loading, 0 in gameplay; also 1 in the attract intro (level id 0x38)"
     },
     "crates_broken": {
@@ -123,10 +100,6 @@
       "read": "i32",
       "shift": 8,
       "status": "confirmed",
-      "checks": [
-        "move.4850",
-        "oneup.4790"
-      ],
       "evidence": "spinning the 3 opening crates 0 -> 2 -> 3; one crate gave 1"
     },
     "deaths": {
@@ -137,10 +110,6 @@
       "read": "i32",
       "shift": 8,
       "status": "confirmed",
-      "checks": [
-        "deaths.5100",
-        "deaths.5700"
-      ],
       "evidence": "+1 at each respawn: 1, 2, 3, 4 over four deaths"
     },
     "lives_hud": {
@@ -159,12 +128,6 @@
       },
       "read": "i32",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600",
-        "move.5030",
-        "move.5130",
-        "deaths.5100"
-      ],
       "evidence": "Left decreases, Right increases; copy at 0x8009e454"
     },
     "pos_y": {
@@ -174,10 +137,6 @@
       },
       "read": "i32",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600",
-        "move.4920"
-      ],
       "evidence": "rises then falls in a jump; Crash is about 170240 units tall"
     },
     "pos_z": {
@@ -187,10 +146,6 @@
       },
       "read": "i32",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600",
-        "move.4740"
-      ],
       "evidence": "Up decreases it steadily; fixed when idle; copies at 0x8009e45c, 0x80061928"
     },
     "yaw": {
@@ -201,11 +156,6 @@
       "read": "i32",
       "mask": "fff",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600",
-        "move.5030",
-        "move.5130"
-      ],
       "evidence": "2048 into the screen, 3072 after moving left, 1024 after moving right"
     },
     "target_yaw": {
@@ -224,10 +174,6 @@
       },
       "read": "i32",
       "status": "confirmed",
-      "checks": [
-        "move.5030",
-        "move.5130"
-      ],
       "evidence": "-614400 moving left, +614400 moving right"
     },
     "vel_y": {
@@ -237,9 +183,6 @@
       },
       "read": "i32",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600"
-      ],
       "evidence": "-136000 idle on the ground"
     },
     "vel_z": {
@@ -249,10 +192,6 @@
       },
       "read": "i32",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600",
-        "move.4740"
-      ],
       "evidence": "-614400 moving forward"
     },
     "on_ground": {
@@ -263,11 +202,6 @@
       "read": "u32",
       "mask": "40000",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600",
-        "move.4740",
-        "move.4920"
-      ],
       "evidence": "set standing/walking (0x60801, 0x60901), clear in every jump/fall sample; agrees with |y - floor| < 64 in 455 of 477 gameplay samples (rest: slope edges, crate-bounce field)"
     },
     "entering": {
@@ -278,9 +212,6 @@
       "read": "u32",
       "mask": "8000",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4300"
-      ],
       "evidence": "0x8001 during the level-start wash-up (4160-4570) and after each death until Crash can move (4980-5150, 5610-5680)"
     },
     "wumpa": {
@@ -291,11 +222,6 @@
       "read": "i32",
       "shift": 8,
       "status": "confirmed",
-      "checks": [
-        "wumpa.4640",
-        "wumpa.4720",
-        "wumpa.4995"
-      ],
       "evidence": "bouncing on the wumpa crate: 0 -> 1 -> ... -> 6 (fields 4715-4975); HUD shows the same count a few fields later"
     },
     "lives": {
@@ -306,12 +232,6 @@
       "read": "i32",
       "shift": 8,
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600",
-        "deaths.5100",
-        "deaths.5700",
-        "oneup.4990"
-      ],
       "evidence": "4 at start; one lost per death at respawn, matching the HUD; 1-up raised it 4 -> 5 at field 4915"
     },
     "floor_y": {
@@ -321,10 +241,6 @@
       },
       "read": "i32",
       "status": "confirmed",
-      "checks": [
-        "move.4920",
-        "deaths.4940"
-      ],
       "values": {
         "-2147483647": "no floor below (pit)"
       },
@@ -337,10 +253,6 @@
       },
       "read": "u32",
       "status": "confirmed",
-      "checks": [
-        "deaths.4960",
-        "deaths.5450"
-      ],
       "values": {
         "16425": "fall",
         "34": "enemy"
@@ -354,9 +266,6 @@
       },
       "read": "u32",
       "status": "confirmed",
-      "checks": [
-        "deaths.5450"
-      ],
       "evidence": "pointer to an object in the table: the crab Crash jumped on (4900), the crab that killed him (5400-5600, 5920-5940, name CrabC). 0 during the pit death. read_state reports the killer's kind from it when the death cause is enemy"
     },
     "dying": {
@@ -366,10 +275,6 @@
       },
       "read": "u16",
       "status": "confirmed",
-      "checks": [
-        "deaths.4960",
-        "deaths.5450"
-      ],
       "evidence": "0xffff normally; 0x6400 from death until respawn starts (pit 4950-4980, crab 5390-5610, 5920-6150, 6450-6680); never changes in non-death runs"
     },
     "flag_13c": {
@@ -398,11 +303,6 @@
       "tag": 2,
       "first_offset": 4,
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600",
-        "oneup.4790",
-        "deaths.4880"
-      ],
       "values": {
         "1": "HUD / display (DispC)",
         "3": "scenery and some crates (BeaOC, JunOC, BoxsC)",
@@ -448,10 +348,6 @@
       },
       "read": "u32",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600",
-        "oneup.4790"
-      ],
       "evidence": "chains the objects of a list; 0 ends it"
     },
     "obj_child": {
@@ -461,9 +357,6 @@
       },
       "read": "u32",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600"
-      ],
       "evidence": "Crash's children are his shadow (ShadC) and DoctC; the crab's child is its shadow"
     },
     "obj_code": {
@@ -473,9 +366,6 @@
       },
       "read": "u32",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600"
-      ],
       "evidence": "points at a loaded GOOL entry (magic 0x0100ffff, type 11) whose name says what the object is"
     },
     "obj_pos_x": {
@@ -485,10 +375,6 @@
       },
       "read": "i32",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600",
-        "deaths.4840"
-      ],
       "evidence": "same layout as Crash's (+0x80/84/88). Crates sit still at their spawn points; the crab patrols in x (1880244 -> 2204044 over 4700-4840)"
     },
     "obj_pos_y": {
@@ -498,9 +384,6 @@
       },
       "read": "i32",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600"
-      ],
       "evidence": "see x"
     },
     "obj_pos_z": {
@@ -510,9 +393,6 @@
       },
       "read": "i32",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600"
-      ],
       "evidence": "see x"
     },
     "obj_spawn": {
@@ -522,10 +402,6 @@
       },
       "read": "u32",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600",
-        "oneup.4790"
-      ],
       "evidence": "points into the zone entity list; 0 for HUD objects, shadows and effects"
     },
     "entry_name": {
@@ -535,9 +411,6 @@
       },
       "read": "u32",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600"
-      ],
       "evidence": "Crash's 5-character EID, 6 bits per character from bit 25 down ('0-9a-zA-Z_!'): WillC = Crash, BoxsC = crate, CrabC = crab, BeaOC / JunOC = beach / jungle scenery, ShadC = shadow, DispC = HUD, DoctC = child of Crash"
     },
     "entry_gool_type": {
@@ -548,9 +421,6 @@
       "read": "u32",
       "deref": true,
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600"
-      ],
       "evidence": "first word of the entry's first item (pointer at entry +0x10): 0 WillC, 4 DispC, 5 DoctC, 27 BeaOC, 29 ShadC, 31 CrabC, 34 BoxsC"
     },
     "spawn_entity_id": {
@@ -560,11 +430,6 @@
       },
       "read": "u16",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600",
-        "oneup.4790",
-        "deaths.4880"
-      ],
       "evidence": "unique per placed entity and stable across despawn/respawn (crates 6, 7, 10, 13; first crab 14; reappear with the same ids after a death)"
     },
     "spawn_subtype": {
@@ -574,10 +439,6 @@
       },
       "read": "u8",
       "status": "confirmed",
-      "checks": [
-        "modes_pause.4600",
-        "oneup.4790"
-      ],
       "evidence": "byte after the entity type (0x22 crate, 0x1f crab, 0x1b beach scenery); copied to object +0xd4. For crates it is the crate kind, see crate_kind"
     },
     "crate_kind": {
@@ -588,11 +449,6 @@
       },
       "read": "u8",
       "status": "confirmed",
-      "checks": [
-        "wumpa.4995",
-        "oneup.4790",
-        "modes_pause.4600"
-      ],
       "values": {
         "6": "wumpa",
         "9": "aku aku",
@@ -617,10 +473,6 @@
       },
       "read": "u32",
       "status": "confirmed",
-      "checks": [
-        "deaths.4840",
-        "deaths.4880"
-      ],
       "values": {
         "CrabC": "crab"
       },

@@ -453,21 +453,20 @@ def anomaly(history):
 
 
 def handle_anomaly(what, ctx):
-    """record a pit, then rewind to the checkpoint before the latest (or the level start)"""
-    emu, cps = ctx['emu'], ctx['checkpoints']
+    """record what went wrong and learn from it; no rewind: the game respawns Crash itself and play goes on"""
+    emu = ctx['emu']
     if _goal:                              # died or got stuck going for this crate: never go for it again
         _unreachable.add(_goal['key'])
         _goal.clear()
     if 'pit' in what and ctx['last_ground_z'] is not None:
         learn_hazard(ctx['hazards'], ctx['last_ground_z'], 'pit')
-    if len(cps) >= 2:
-        sid, f = cps[-2]
-        emu.drop(cps.pop()[0])
-    else:
-        sid, f = ctx['level_start'], 'level start'
-    ctx['bus'].emit('fail', f'{what} at field {emu.field}: rewinding to {f}', field=emu.field)
-    emu.load(sid)
+    ctx['bus'].emit('fail', f'{what} at field {emu.field}', field=emu.field)
     ctx['history'].clear()
+    if _last:                              # the move that led here is scored with the death before it is forgotten
+        cell = Q.setdefault(_last['key'], {}).setdefault(_last['act'], [0.0, 0])
+        cell[0] += mechanics.REWARD['death']
+        cell[1] += 1
+        _save(Q_PATH, Q)
     _last.clear()
     _visits.clear()
 

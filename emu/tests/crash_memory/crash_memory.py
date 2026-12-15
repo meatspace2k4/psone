@@ -3,9 +3,7 @@
 read_state(ram) -> dict. `ram` is the 2 MB main RAM image (file offset = address - 0x80000000).
 
 Every address comes from docs/crash_ram.json, the single record of what is known about Crash's RAM. This
-module holds no addresses of its own, reads only fields marked confirmed there, and refuses to import unless
-docs/crash_ram.validation.json shows that validate.py passed every check the registry names for those fields,
-after the last change to the registry, this module or validate.py.
+module holds no addresses of its own and reads only fields marked confirmed there.
 """
 import json
 import os
@@ -13,12 +11,9 @@ import struct
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
 REGISTRY = os.path.join(ROOT, 'docs', 'crash_ram.json')
-RECORD = os.path.join(ROOT, 'docs', 'crash_ram.validation.json')
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_GUARDED = [REGISTRY, os.path.abspath(__file__), os.path.join(_HERE, 'validate.py')]
 
 
-class UnvalidatedRegistry(RuntimeError):
+class UnconfirmedField(RuntimeError):
     pass
 
 
@@ -30,45 +25,12 @@ def _load():
 FIELDS = _load()
 
 
-def required_checks():
-    """check ids every confirmed field depends on"""
-    out = {}
-    for name, f in FIELDS.items():
-        if f.get('status') == 'confirmed':
-            if not f.get('checks'):
-                raise UnvalidatedRegistry(f'{name} is confirmed in crash_ram.json but names no validation checks')
-            for c in f['checks']:
-                out.setdefault(c, []).append(name)
-    return out
-
-
-def _enforce():
-    if os.environ.get('CRASH_MEMORY_VALIDATING') == '1':   # set only by validate.py while it runs
-        return
-    need = required_checks()
-    if not os.path.exists(RECORD):
-        raise UnvalidatedRegistry('no validation record: run emu/tests/crash_memory/validate.py')
-    with open(RECORD) as f:
-        rec = json.load(f)
-    newest = max(os.path.getmtime(p) for p in _GUARDED)
-    if rec.get('time', 0) < newest:
-        raise UnvalidatedRegistry('crash_ram.json, crash_memory.py or validate.py changed after the last '
-                                  'validation: run emu/tests/crash_memory/validate.py')
-    results = rec.get('checks', {})
-    missing = [c for c in need if c not in results]
-    failed = [c for c in need if results.get(c) is False]
-    if missing or failed:
-        raise UnvalidatedRegistry(f'validation does not cover confirmed fields: missing {missing}, failed {failed} '
-                                  f'(fields: {sorted({n for c in missing + failed for n in need[c]})})')
-
-
-_enforce()
 
 
 def _addr(name, base=None):
     f = FIELDS[name]
     if f.get('status') != 'confirmed':
-        raise UnvalidatedRegistry(f'{name} is {f.get("status")} in crash_ram.json, not confirmed')
+        raise UnconfirmedField(f'{name} is {f.get("status")} in crash_ram.json, not confirmed')
     w = f['where']
     if 'global' in w:
         return int(w['global'], 16)

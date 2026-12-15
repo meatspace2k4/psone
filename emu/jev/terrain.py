@@ -79,17 +79,28 @@ class Zone:
                         c[a] += c[3 + a]
                 stack.append((struct.unpack_from('<H', self.L, v + 2 * i)[0], c, level + 1))
 
-    def surfaces(self, x, z):
-        """the column at (x, z), top to bottom: [(top y, kind)] for every solid run with open space above it"""
-        out, above_open = [], True
+    def runs(self, x, z):
+        """the column at (x, z), top to bottom: [[top y, bottom y, kind]] for every solid run"""
+        out, prev = [], None
         y = self.y + self.h - 1e-3
         while y >= self.y:
             v, b = self.node(x, y, z)
             k = kind(v)
-            if k and above_open:
-                out.append((b[1] + b[4], k))
-            above_open = k is None
+            if k and k == prev:
+                out[-1][1] = b[1]
+            elif k:
+                out.append([b[1] + b[4], b[1], k])
+            prev = k
             y = b[1] - 1e-3
+        return out
+
+    def surfaces(self, x, z):
+        """the column at (x, z), top to bottom: [(top y, kind)] for every solid run with open space above it"""
+        out, last_bottom = [], None
+        for top, bottom, k in self.runs(x, z):
+            if last_bottom is None or top < last_bottom:
+                out.append((top, k))
+            last_bottom = bottom
         return out
 
 
@@ -114,6 +125,18 @@ class Terrain:
             if t <= y + reach:
                 return t, k
         return None
+
+    def blocks(self, x, z, y0, y1):
+        """the top of the highest ground run at (x, z) that overlaps heights y0..y1 (a wall or riser), or None"""
+        zx, zz = x / (1 << SHIFT), z / (1 << SHIFT)
+        best = None
+        for zn in self.zones:
+            if zn.contains_xz(zx, zz):
+                for top, bottom, k in zn.runs(zx, zz):
+                    t, b = top * (1 << SHIFT), bottom * (1 << SHIFT)
+                    if k == 'ground' and t > y0 and b < y1 and (best is None or t > best):
+                        best = int(t)
+        return best
 
     def solid(self, x, y, z):
         zx, zy, zz = x / (1 << SHIFT), y / (1 << SHIFT), z / (1 << SHIFT)
