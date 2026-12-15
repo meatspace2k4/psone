@@ -1,0 +1,26 @@
+{
+  "_help": "Debug protocol spoken by the emulator (emu/debug.c). Text in, text out: one JSON object per line over TCP to 127.0.0.1:<port>. Find the port in <session dir>/debug.json, or ask the observatory: POST /api/debug?session=<id> with a request body (it adds the id and returns the reply). Addresses and register values are hex strings. To add a command: handle it in emu/debug.c handle(), then describe it here so agents and the debugger plugin can use it.",
+  "transport": {"host": "127.0.0.1", "port_file": "<session dir>/debug.json", "framing": "newline-delimited JSON"},
+  "request": {"id": "any number; echoed in the reply", "cmd": "command name"},
+  "commands": {
+    "hello": {"args": {}, "reply": {"field": 191, "stopped": false, "pc": "8003f19c"}},
+    "pause": {"args": {}, "reply": {}, "then": "event stopped(reason=pause)"},
+    "continue": {"args": {}, "reply": {}},
+    "step": {"args": {"insns": 1}, "reply": {}, "then": "event stopped(reason=step) after N instructions"},
+    "step_fields": {"args": {"fields": 1}, "reply": {}, "then": "event stopped(reason=step_fields) after N video fields"},
+    "break_add": {"args": {"pc": "8003f19c"}, "reply": {"breakpoints": ["8003f19c"]}, "then": "event stopped(reason=breakpoint) when the CPU is about to execute that PC"},
+    "break_del": {"args": {"pc": "8003f19c"}, "reply": {"breakpoints": []}},
+    "break_list": {"args": {}, "reply": {"breakpoints": ["8003f19c"]}},
+    "regs": {"args": {}, "reply": {"pc": "8003f19c", "gpr": {"zero": "00000000", "at": "...", "ra": "..."}, "hi": "...", "lo": "...", "cop0": {"sr": "...", "cause": "...", "epc": "...", "badvaddr": "..."}, "field": 191, "cycles": 108123456}},
+    "mem": {"args": {"addr": "80010000", "len": 256}, "reply": {"addr": "80010000", "hex": "00112233..."}, "note": "RAM, BIOS and scratchpad only; I/O reads return 00 so they never disturb devices. len <= 16384"},
+    "poke": {"args": {"addr": "800549f0", "value": "1", "size": 4}, "reply": {}, "note": "goes through the bus like a CPU store"}
+  },
+  "events": {
+    "attached": {"pc": "8003f19c", "field": 191, "stopped": false},
+    "stopped": {"reason": "breakpoint | step | step_fields | pause", "pc": "8003f19c", "field": 191}
+  },
+  "observatory_extras": {
+    "GET /api/disasm?session=<id>&addr=<hex>&count=<n>": "MIPS disassembly of memory (capstone), as JSON lines [{addr, bytes, text}]",
+    "GET /api/debug_events?session=<id>": "async events received since the last call"
+  }
+}

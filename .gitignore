@@ -1,0 +1,24 @@
+# copyrighted console/game data: never committed
+BIOS/
+ROM/
+*.bin
+*.chd
+*.iso
+
+# ImHex is its own git clone (our plugin lives on a branch there until it is forked properly)
+imhex/
+
+# build products and run output
+emu/psx
+emu/gauss.inc
+emu/lab/psx_lab
+emu/lab/runs/
+observatory/bus/
+capture/
+bootsound/out/*.wav
+*.pcm
+*.ppm
+*.mkv
+*.mov
+__pycache__/
+.DS_Store

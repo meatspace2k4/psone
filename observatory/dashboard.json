@@ -1,0 +1,30 @@
+{
+  "_help": [
+    "Administrative dashboard for humans. Edit this file while it runs; the page reloads it within a second.",
+    "Agents and Jev don't read this page: they consume text and data (bus/<session>/events.jsonl, the debug protocol in plugins/debugger/protocol.json).",
+    "Events: one JSON line each in bus/<session>/events.jsonl: {\"t\":unix,\"kind\":\"...\",\"text\":\"one sentence\", ...data}. Emit with observatory/obs.py or append a line yourself.",
+    "Panel types: frame (live picture), bars (bar chart), line (value over time), checklist (named pass/fail), log (human-readable feed), kv (latest values). Plugins add more (see plugins/*/plugin.json).",
+    "bars: from the latest event of `kind`, either `path` to an object {label: number} or `fields` {label: path}. Optional `max` (default: largest value), `thresholds` [numbers drawn as marks], `highlight` path whose value names the bar to emphasise.",
+    "line: `kind` + `path` (number) plotted against `x` (default field), last `window` points.",
+    "checklist: every event of `kind`; `name` path gives the row, `ok` path the state, `text` shown beside it.",
+    "log: events whose kind is in `kinds` (or all if omitted), newest first, showing `text`.",
+    "kv: from the latest event of `kind`, `fields` {label: path}.",
+    "Paths are dotted, e.g. answers.screen_kind.probabilities. Width: `span` 1-3 columns of a 3-column grid."
+  ],
+  "title": "PSone automation observatory",
+  "panels": [
+    {"type": "frame", "title": "Live picture", "span": 1},
+    {"type": "kv", "title": "Machine", "kind": "emu", "span": 1,
+     "fields": {"Field": "field", "Seconds emulated": "seconds", "PC": "pc", "Buffer flips": "flips", "Picture": "width"}},
+    {"type": "checklist", "title": "Checkpoints", "kind": "checkpoint", "name": "name", "ok": "ok", "text": "text", "span": 1},
+    {"type": "line", "title": "Game frame rate (fps)", "kind": "fps", "path": "fps", "x": "field", "window": 300, "span": 2},
+    {"type": "bars", "title": "Pad input being held", "kind": "decision", "path": "buttons_held", "max": 1, "span": 1},
+    {"type": "bars", "title": "Jev: what is on screen", "kind": "jev", "path": "answers.screen_kind.probabilities", "max": 1,
+     "highlight": "answers.screen_kind.choice", "span": 1},
+    {"type": "bars", "title": "Jev: hazards ahead (P yes)", "kind": "jev", "max": 1, "thresholds": [0.3, 0.7], "span": 1,
+     "fields": {"pit": "answers.pit_ahead.noul", "enemy": "answers.enemy_ahead.noul", "crate": "answers.crate_ahead.noul", "blocked": "answers.blocked_ahead.noul"}},
+    {"type": "kv", "title": "Game state (RAM)", "kind": "game_state", "span": 1,
+     "fields": {"Mode": "state.mode", "Level": "state.level", "Lives": "state.lives", "Wumpa": "state.wumpa", "X": "state.crash.x", "Z": "state.crash.z"}},
+    {"type": "log", "title": "What the automation is doing", "kinds": ["checkpoint", "decision", "fail", "result", "note", "jev"], "span": 3}
+  ]
+}
