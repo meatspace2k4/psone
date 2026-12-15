@@ -60,6 +60,8 @@ void gpu_display_info(int *x, int *y, int *w, int *h, int *depth24);
 extern u16 vram[512][1024];
 extern u64 gpu_busy_until;
 extern u32 gpu_last_ticks;
+extern u64 gpu_clock;               /* arrival time of GP0 words pushed by DMA (0: the CPU's clock) */
+u64 gpu_fifo_room_at(u64 t);        /* earliest time >= t the GP0 FIFO accepts a word */
 int gpu_vblank_line(void);
 int gpu_interlaced(void);
 int gpu_v1(void);

@@ -254,6 +254,9 @@ void spu_sample(s16 *l, s16 *r) {
     *r = (s16)((clamp16(dr + rr) * mr) >> 15);
 }
 
+/* SPU DMA request line: asserted while SPUCNT selects DMA write (2) or DMA read (3) transfer mode */
+int spu_dma_request(void) { return ((R(0x1aa) >> 4) & 3) >= 2; }
+
 u16 spu_read(u32 off) {
     off &= 0x3fe;
     if (off < 0x180) {

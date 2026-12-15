@@ -34,11 +34,46 @@ static int dma_dir;
 /* command timing (CPU cycles), DuckStation's measured v2 GPU costs */
 u64 gpu_busy_until;
 u32 gpu_last_ticks;
+/* time at which words arrive: the CPU's clock, or the DMA engine's when it pushes words (gpu_clock != 0) */
+u64 gpu_clock;
+static u64 gnow(void) { return gpu_clock ? gpu_clock : cycles; }
 static void add_ticks(u32 t) {
-    u64 base = gpu_busy_until > cycles ? gpu_busy_until : cycles;
+    u64 base = gpu_busy_until > gnow() ? gpu_busy_until : gnow();
     gpu_busy_until = base + t;
     gpu_last_ticks = t;
 }
+
+/* GP0 command FIFO (16 words). Commands execute functionally as soon as they are complete, but in time
+   each starts only when the GPU has finished the previous ones; until it starts, its words sit in the FIFO.
+   gq[] lists, in order, the words of queued commands with the time each command starts (leaves the FIFO). */
+#define GP0_FIFO_WORDS 16
+static struct { u64 start; u32 words; } gq[256];
+static int gq_head, gq_n;
+static void gq_push(u64 start, u32 words) {
+    if (gq_n && gq[(gq_head + gq_n - 1) & 255].start == start) { gq[(gq_head + gq_n - 1) & 255].words += words; return; }
+    if (gq_n == 256) { gq_head = (gq_head + 1) & 255; gq_n--; }
+    gq[(gq_head + gq_n) & 255].start = start;
+    gq[(gq_head + gq_n) & 255].words = words;
+    gq_n++;
+}
+static void gq_drain(u64 t) {
+    while (gq_n && gq[gq_head].start <= t) { gq_head = (gq_head + 1) & 255; gq_n--; }
+}
+static int fifo_n_partial(void) { return fifo_n; } /* words of the command still being assembled */
+/* earliest time >= t at which the FIFO can take another word */
+u64 gpu_fifo_room_at(u64 t) {
+    gq_drain(t);
+    u32 q = (u32)fifo_n_partial();
+    for (int i = 0; i < gq_n; i++) q += gq[(gq_head + i) & 255].words;
+    if (q < GP0_FIFO_WORDS) return t;
+    for (int i = 0; i < gq_n; i++) {
+        q -= gq[(gq_head + i) & 255].words;
+        if (q < GP0_FIFO_WORDS) return gq[(gq_head + i) & 255].start;
+    }
+    return gpu_busy_until > t ? gpu_busy_until : t; /* only a partial command is waiting */
+}
+/* the time a command completed now would start executing */
+static u64 cmd_start(void) { return gpu_busy_until > gnow() ? gpu_busy_until : gnow(); }
 
 /* 480i with "draw to displayed field" off: rows of the field being scanned out are not drawn */
 static int skip_lsb = -1;
@@ -501,6 +536,7 @@ static void xfer_write_pixel(u16 p) {
 
 void gpu_gp0(u32 v) {
     if (xfer_mode == 1) {
+        gq_push(cmd_start(), 1);
         xfer_write_pixel((u16)v);
         if (xf_i < xf_n) xfer_write_pixel((u16)(v >> 16));
         if (xf_i >= xf_n) xfer_mode = 0;
@@ -508,6 +544,7 @@ void gpu_gp0(u32 v) {
     }
     if (polyline) {
         /* the terminator is recognised wherever a vertex (or, shaded, a vertex colour) may follow the first vertex */
+        gq_push(cmd_start(), 1);
         if ((v & 0xf000f000) == 0x50005000 && fifo_n >= 2) { polyline = 0; fifo_n = 0; return; }
         fifo[fifo_n++] = v;
         int gour = (cmd >> 28) & 1;
@@ -536,6 +573,7 @@ void gpu_gp0(u32 v) {
     fifo[fifo_n++] = v;
     if (fifo_n >= fifo_need) {
         fifo_n = 0;
+        gq_push(cmd_start(), (u32)fifo_need);
         update_skip();
         u32 op = cmd >> 24;
         /* PSX_PRIMLOG=<field>: every GP0 command of that field, with its words and the current draw state */
@@ -559,7 +597,7 @@ void gpu_gp1(u32 v) {
         fprintf(stderr, "gp1 field %llu %08x\n", (unsigned long long)bus_frame(), v);
     switch (v >> 24) {
     case 0x00:
-        fifo_n = 0; xfer_mode = 0; polyline = 0;
+        fifo_n = 0; xfer_mode = 0; polyline = 0; gq_n = 0;
         disp_off = 1; dmode = 0; disp_x = disp_y = 0;
         h1 = 0x200; h2 = 0xc00; v1 = 0x10; v2 = 0x100;
         tp_x = tp_y = tp_abr = tp_depth = dither = draw_display = tex_disable = 0;
@@ -568,7 +606,7 @@ void gpu_gp1(u32 v) {
         mask_set = mask_check = 0;
         irq_flag = 0;
         break;
-    case 0x01: fifo_n = 0; xfer_mode = 0; polyline = 0; break;
+    case 0x01: fifo_n = 0; xfer_mode = 0; polyline = 0; gq_n = 0; break;
     case 0x02: irq_flag = 0; break;
     case 0x03: disp_off = v & 1; break;
     case 0x04: dma_dir = v & 3; break;
@@ -589,6 +627,9 @@ void gpu_gp1(u32 v) {
     default: break;
     }
 }
+
+/* GPU DMA request line: GP1(04) direction 1 (FIFO), 2 (CPU->VRAM) or 3 (VRAM->CPU) */
+int gpu_dma_request(void) { return dma_dir != 0; }
 
 u32 gpu_read(void) {
     if (xfer_mode == 2) {
@@ -623,7 +664,7 @@ u32 gpu_stat(void) {
     int idle = cycles >= gpu_busy_until && fifo_n == 0 && !polyline && xfer_mode == 0;
     int rdy_cmd = idle;
     int rdy_vram = xfer_mode == 2;
-    int rdy_dma = fifo_n == 0 || xfer_mode == 1; /* FIFO has room */
+    int rdy_dma = gpu_fifo_room_at(cycles) <= cycles; /* FIFO has room */
     s |= (u32)rdy_cmd << 26;
     s |= (u32)rdy_vram << 27;
     s |= (u32)rdy_dma << 28;

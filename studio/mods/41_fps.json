@@ -1,0 +1,1 @@
+{"title": "Game Frame Rate (fps)", "type": "line", "dock": "bottom", "kind": "fps", "path": "fps", "x": "field", "window": 600}

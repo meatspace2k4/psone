@@ -1,0 +1,17 @@
+{
+  "title": "Game State (RAM)",
+  "type": "memwatch",
+  "dock": "right",
+  "fields": [
+    {"label": "Level", "addr": "80056710", "type": "u32", "names": {"9": "N. Sanity Beach", "25": "title / island map"}},
+    {"label": "Player object", "addr": "800566b4", "type": "hex32"},
+    {"label": "Crash x", "addr": "800566b4", "deref": true, "offset": "80", "type": "i32"},
+    {"label": "Crash y", "addr": "800566b4", "deref": true, "offset": "84", "type": "i32"},
+    {"label": "Crash z (decreases going forward)", "addr": "800566b4", "deref": true, "offset": "88", "type": "i32"},
+    {"label": "Facing (4096 per turn)", "addr": "800566b4", "deref": true, "offset": "90", "type": "i32"},
+    {"label": "Speed z", "addr": "800566b4", "deref": true, "offset": "ac", "type": "i32"},
+    {"label": "Lives", "addr": "800566b4", "deref": true, "offset": "164", "type": "u32", "shift": 8},
+    {"label": "Crates broken", "addr": "80061984", "type": "u32", "shift": 8},
+    {"label": "Deaths", "addr": "800618a0", "type": "u32", "shift": 8}
+  ]
+}

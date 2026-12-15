@@ -20,5 +20,8 @@ bootsound/out/*.wav
 *.ppm
 *.mkv
 *.mov
+studio/build/
+studio/psone-studio
+studio/studio.ini
 __pycache__/
 .DS_Store

@@ -1,0 +1,42 @@
+{
+  "_help": [
+    "Single source of truth for Crash Bandicoot (SCUS-94900) RAM. Every finding goes here, nowhere else.",
+    "crash_memory.py reads addresses only from this file. docs/crash_ram.md is generated from it (python3 docs/gen_crash_ram.py).",
+    "status: confirmed (usable by read_state), lead (recorded, not usable), open (not found), corrected (was wrong; kept for history).",
+    "A confirmed field must list checks: ids that emu/tests/crash_memory/validate.py defines. validate.py writes docs/crash_ram.validation.json.",
+    "crash_memory.py refuses to import unless that validation record passed every check, is newer than this file and crash_memory.py, and covers every confirmed field.",
+    "where: {global: hex} or {player: hex offset from *player_ptr}. read: u32|i32|u16|hex32|string|ptr; shift: right shift; mask: AND mask."
+  ],
+  "game": "Crash Bandicoot (USA) SCUS-94900",
+  "method": "RAM dumps from headless runs with scripted pad input, compared across inputs and checked against rendered frames. Measured on N. Sanity Beach unless noted. Raw game units.",
+  "fields": {
+    "player_ptr":     {"label": "Player object pointer", "where": {"global": "800566b4"}, "read": "ptr", "status": "confirmed", "checks": ["modes_pause.4600", "move.4740"], "evidence": "0x8009e3d4 in gameplay (object points back to itself at +0x60 and +0x74); 0x800b07d8 on title and island map; 0 while a level loads"},
+    "player_ptr_copies": {"label": "Player pointer, other copies", "where": {"global": "80056d1c"}, "also": ["80060db0", "80060dec"], "read": "ptr", "status": "lead", "evidence": "hold the player pointer during gameplay; not used by read_state"},
+    "level_id":       {"label": "Level id", "where": {"global": "80056710"}, "also": ["8005c52c"], "read": "i32", "status": "confirmed", "checks": ["modes_pause.3000", "modes_pause.3700", "modes_pause.3900"], "values": {"9": "N. Sanity Beach", "25": "title / island map", "56": "intro cutscene (attract)"}, "evidence": "0x19 on title and island map, 0x09 from the 'Loading N. Sanity Beach' screen on, 0x38 in the attract intro"},
+    "level_file":     {"label": "Loaded level file", "where": {"global": "80056738"}, "read": "string", "status": "lead", "evidence": "\\S0\\S0000009.NSF on the beach, \\S1\\S0000019.NSF on title/map; not used by read_state"},
+    "level_names":    {"label": "Level names (level order)", "where": {"global": "800f2807"}, "read": "string", "status": "lead", "evidence": "present during loading; no id-to-name mapping yet"},
+    "paused":         {"label": "Paused", "where": {"global": "80056400"}, "read": "u32", "status": "confirmed", "checks": ["modes_pause.4725", "modes_pause.4850"], "evidence": "1 from the START press at 4705 until the unpause at 4805 (PAUSED menu on screen), 0 in every other sample"},
+    "title_flag":     {"label": "Title flag", "where": {"global": "800579b4"}, "read": "u32", "status": "confirmed", "checks": ["modes_pause.3000", "modes_pause.3700"], "evidence": "1 on the title screen and the attract sequence after it, 0 from the island map on"},
+    "menu_flag":      {"label": "Map / scene flag", "where": {"global": "800579b0"}, "read": "u32", "status": "confirmed", "checks": ["modes_pause.3700", "modes_pause.4600"], "evidence": "1 on the island map and through loading, 0 in gameplay; also 1 in the attract intro (level id 0x38)"},
+    "crates_broken":  {"label": "Crates broken", "where": {"global": "80061984"}, "read": "i32", "shift": 8, "status": "confirmed", "checks": ["move.4850", "oneup.4790"], "evidence": "spinning the 3 opening crates 0 -> 2 -> 3; one crate gave 1"},
+    "deaths":         {"label": "Deaths this session", "where": {"global": "800618a0"}, "read": "i32", "shift": 8, "status": "confirmed", "checks": ["deaths.5100", "deaths.5700"], "evidence": "+1 at each respawn: 1, 2, 3, 4 over four deaths"},
+    "lives_hud":      {"label": "Lives as shown on the HUD", "where": {"global": "80091a94"}, "read": "u32", "status": "lead", "evidence": "the plain number the HUD shows; not used by read_state"},
+    "pos_x":          {"label": "Position x", "where": {"player": "80"}, "read": "i32", "status": "confirmed", "checks": ["modes_pause.4600", "move.5030", "move.5130", "deaths.5100"], "evidence": "Left decreases, Right increases; copy at 0x8009e454"},
+    "pos_y":          {"label": "Position y", "where": {"player": "84"}, "read": "i32", "status": "confirmed", "checks": ["modes_pause.4600", "move.4920"], "evidence": "rises then falls in a jump; Crash is about 170240 units tall"},
+    "pos_z":          {"label": "Position z (forward = decreasing)", "where": {"player": "88"}, "read": "i32", "status": "confirmed", "checks": ["modes_pause.4600", "move.4740"], "evidence": "Up decreases it steadily; fixed when idle; copies at 0x8009e45c, 0x80061928"},
+    "yaw":            {"label": "Facing (4096 per turn)", "where": {"player": "90"}, "read": "i32", "mask": "fff", "status": "confirmed", "checks": ["modes_pause.4600", "move.5030", "move.5130"], "evidence": "2048 into the screen, 3072 after moving left, 1024 after moving right"},
+    "target_yaw":     {"label": "Target facing", "where": {"player": "b4"}, "read": "i32", "status": "lead", "evidence": "not used by read_state"},
+    "vel_x":          {"label": "Velocity x", "where": {"player": "a4"}, "read": "i32", "status": "confirmed", "checks": ["move.5030", "move.5130"], "evidence": "-614400 moving left, +614400 moving right"},
+    "vel_y":          {"label": "Velocity y", "where": {"player": "a8"}, "read": "i32", "status": "confirmed", "checks": ["modes_pause.4600"], "evidence": "-136000 idle on the ground"},
+    "vel_z":          {"label": "Velocity z", "where": {"player": "ac"}, "read": "i32", "status": "confirmed", "checks": ["modes_pause.4600", "move.4740"], "evidence": "-614400 moving forward"},
+    "on_ground":      {"label": "On ground", "where": {"player": "c8"}, "read": "u32", "mask": "40000", "status": "confirmed", "checks": ["modes_pause.4600", "move.4740", "move.4920"], "evidence": "set standing/walking (0x60801, 0x60901), clear in every jump/fall sample; agrees with |y - floor| < 64 in 455 of 477 gameplay samples (rest: slope edges, crate-bounce field)"},
+    "entering":       {"label": "Entry / respawn sequence", "where": {"player": "120"}, "read": "u32", "mask": "8000", "status": "confirmed", "checks": ["modes_pause.4300"], "evidence": "0x8001 during the level-start wash-up (4160-4570) and after each death until Crash can move (4980-5150, 5610-5680)"},
+    "wumpa":          {"label": "Wumpa fruit", "where": {"player": "160"}, "read": "i32", "shift": 8, "status": "confirmed", "checks": ["wumpa.4640", "wumpa.4720", "wumpa.4995"], "evidence": "bouncing on the wumpa crate: 0 -> 1 -> ... -> 6 (fields 4715-4975); HUD shows the same count a few fields later"},
+    "lives":          {"label": "Lives", "where": {"player": "164"}, "read": "i32", "shift": 8, "status": "confirmed", "checks": ["modes_pause.4600", "deaths.5100", "deaths.5700", "oneup.4990"], "evidence": "4 at start; one lost per death at respawn, matching the HUD; 1-up raised it 4 -> 5 at field 4915"},
+    "floor_y":        {"label": "Ground height under Crash", "where": {"player": "184"}, "read": "i32", "status": "confirmed", "checks": ["move.4920"], "evidence": "equals y within ~10 units standing on sand (1387520); reads the crate top (1484288) above a crate; garbage during respawn. +0x188 was a misreport"},
+    "dying":          {"label": "Dying", "where": {"player": "1b0"}, "read": "u16", "status": "confirmed", "checks": ["deaths.4960", "deaths.5450"], "evidence": "0xffff normally; 0x6400 from death until respawn starts (pit 4950-4980, crab 5390-5610, 5920-6150, 6450-6680); never changes in non-death runs"},
+    "flag_13c":       {"label": "+0x13c (not a death flag)", "where": {"player": "13c"}, "read": "u32", "status": "corrected", "evidence": "255 normally, 0x900/0x1300/0x300 during deaths, but also 0x2400 for one crate-bounce sample; superseded by +0x1b0"},
+    "level_progress": {"label": "Level progress / checkpoint", "where": null, "status": "open", "evidence": "no global tracks path position or checkpoint id; counters that grow over a run (0x80056d10, 0x80056ccc) are allocation counters. Raw z is the only progress signal"}
+  },
+  "boot_inputs": "START at field 3400 (release 3410), Cross on the island map at 3800 (release 3810); beach loads ~3850; Crash moves from ~4500. Field numbers depend on emulator boot timing."
+}

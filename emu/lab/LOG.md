@@ -56,6 +56,44 @@ Runs: `lab/run.sh <outdir> <fields>` (headless, fail-fast; `PSX_BIN` picks the b
   Boot: 8003f080 at field 191, 8003f34c at 689, "Execute !" present. Rendered run reaches the title
   menu (~3150) and the attract intro cutscene and its LOADING screen (~7600), no FAILFAST.
 
+## 5. Timing gaps (bus.c now owned by the lab; control_step untouched)
+Measured with `lab/ps1tests.py` (console figures from the suite's psx.log) and `lab/execfield.sh <dir>`
+(field of "Execute !" plus the 8003f080 / 8003f34c checkpoints).
+- GP0 FIFO back-pressure (gpu.c `gq[]`, `gpu_fifo_room_at`; bus.c GP0 write): each command's words stay in a
+  16-word FIFO until the GPU starts it; a CPU write to a full FIFO stalls until a queued command starts.
+  GPUSTAT bit 28 = FIFO has room. gpu/bandwidth (ms, console / before / after): FillScreen 77.9 / 4.7 /
+  93.4; Rectangle 481 / 4.9 / 453; semi 725 / 5.0 / 694; quad 489 / 5.1 / 465; quad semi 738 / 5.2 / 702;
+  1/4 off 371 / 5.1 / 350; 1/2 off 252 / 5.1 / 237; vramToVram 1213 / 2.1 / 1298. Still off: textured
+  quad 2530 / 3.2 / 918 (15-bit texture-cache misses are not costed), textured rect semi 960 / 4.1 / 1371.
+- Request-mode (sync 1) DMA is asynchronous (bus.c `dq[]`, `dma_unit`, `dma_service` from bus_tick): CPU
+  halted only while a block moves (bs + bs/16 cycles), then a device gap: GPU write 10, GPU read 18, SPU
+  64/word (DuckStation's 32 cycles per halfword FIFO drain). dma/chopping SyncMode 1 rows: 22819 -> 22573
+  (bs 1), 12508 -> 12309 (2), 4790 -> 4653 (8), 2998 -> 2837 (32), 2642 -> 2501 (63): all within 6%,
+  was 2229 flat. vramToCpu 999 -> 993 ms, cpuToVram 772 ms (was 485).
+- Manual-mode chopping: words + words/16 + chunks * (cpu window + 6). All 64 SyncMode 0 rows within 2%
+  except 1-word/2-clk (20595 vs 18606) and 2-word/1-clk (10520 vs 9389).
+- DREQ: a channel starts when enabled and its device requests (GPU: GP1(04) direction set; SPU: SPUCNT
+  DMA mode) or bit 28 is set (DuckStation CanTransferChannel). spu/memory-transfer's sync-0 transfers have
+  no bit 28 and never ran before; now all pass, and the mode-1 timing test (CPU runs between blocks) passes.
+- Linked lists: still walked when started (CPU held 8 + node cost per node, done when the GPU starts the
+  last command). A list that does not reach the end marker within 0x40000 nodes never completes: CHCR
+  stays busy, no IRQ, and the CPU loses 3/8 of its time until CHCR is cleared. dma/chain-looping:
+  finished = false, irq = false; work 13016 -> 20648 (ratio 1.59; console 16040 -> 25632, 1.60).
+  An asynchronous lazily walked list was tried and rejected: the BIOS shell rebuilds packets while its
+  list drains, the walk read half-rebuilt links, a list never ended and libgpu printed "GPU timeout".
+- Memory: expansion 3 (1FA00000-1FBFFFFF) mapped as open bus with MEMCTRL[3] timing (access-time read
+  it and fault-failed). RAM reads 1+4 cycles (access-time: 5.21/5.3/5.14 on console, 7.1/7.1/7.5 before,
+  5.1/5.1/5.5 now) plus a CPU write queue in cpu.c (drain 5 cycles per store, a bus load waits for the
+  drain). SWL/SWR no longer charge their emulator-side merge read as a bus read.
+
+### Regression the coordinator flagged: "Execute !" at 1174 (was 933)
+- Bisected with temporary toggles: the asynchronous, lazily walked linked list (first version, with a
+  13-cycle CPU gap per node) moved the PlayStation-logo step 8003f34c from 689 to 930 and "Execute !"
+  to 1174; with lists walked synchronously the boot was back at 933. RAM read cost alone moved it to 897
+  (faster). Not hardware-correct: the console boots in the old time.
+- Fix: lists walked at start again (above). Boot now: 8003f080 at 195 (was 191), 8003f34c at 682 (689),
+  "Execute !" at 926 (933).
+
 ## 2. ReadN/ReadS always re-seeked to the last Setloc (cdrom.c)
 - Not triggered by this disc's boot path (it always sends Setloc, Setmode, ReadN), found while reading
   DuckStation CDROM::BeginReading.

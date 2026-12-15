@@ -127,23 +127,104 @@ static void dma_finish_gpu(int ch, u32 ticks) {
     dma_pending |= 1u << ch;
 }
 
+/* Request (sync 1) transfers run in the background: the DMA holds the bus (CPU halted) only while it moves
+   a block, and the CPU runs in between until the device asks for more. Gaps between blocks, fitted to
+   console measurements (JaCzekanski ps1-tests):
+     GPU -> VRAM: 10 cycles (dma/chopping: 22819 cycles for 2048 1-word blocks, 2998 at 32; now within 5%)
+     VRAM -> RAM: 18 cycles (gpu/bandwidth vramToCpu 999 ms vs cpuToVram 772 ms for 16-word blocks)
+     SPU: the SPU drains its 16-word FIFO at 64 cycles per word (DuckStation 32/halfword; the
+          spu/memory-transfer timing window), so the next block waits for that
+   GPU blocks also wait until the GP0 FIFO has room. Linked lists: see dma_run. */
+static struct { int on; u64 at; u32 blocks, bs; } dq[7];
+static u32 dma_unit(int ch, u64 t) {
+    u32 c = chcr[ch], to_dev = c & 1, a = madr[ch] & 0xfffffc;
+    int step = (c & 2) ? -4 : 4;
+    u32 bs = dq[ch].bs;
+    gpu_clock = t;
+    for (u32 i = 0; i < bs; i++, a += step) {
+        if (to_dev) {
+            u32 v = ram32(a);
+            if (ch == 2) gpu_gp0(v);
+            else if (ch == 4) spu_dma_write(v);
+        } else {
+            u32 v = 0;
+            if (ch == 2) v = gpu_read();
+            else if (ch == 3) v = cd_dma_read();
+            else if (ch == 4) v = spu_dma_read();
+            wram32(a, v);
+        }
+    }
+    gpu_clock = 0;
+    madr[ch] = a & 0xffffff;
+    dq[ch].blocks--;
+    bcr[ch] = (bcr[ch] & 0xffff) | (dq[ch].blocks << 16);
+    u32 ticks = bs + bs / 16; /* hyper-page: the row-address cycle is paid per 16 words streamed */
+    dma_stall += ticks;
+    if (!dq[ch].blocks) { dq[ch].on = 0; dma_done(ch); return 0; }
+    u32 gap = ch == 2 ? (to_dev ? 10 : 18) : ch == 4 ? bs * 64 : 0;
+    return ticks + gap;
+}
+
+static void dma_service(void) {
+    if (dq[2].on == 2) { /* endless linked list: 3/8 of the bus time goes to its header reads */
+        u64 now = cycles + dma_stall;
+        if (now > dq[2].at) {
+            u32 s = (u32)((now - dq[2].at) * 3 / 5);
+            dma_stall += s;
+            dq[2].at = now + s;
+        }
+    }
+    for (int ch = 0; ch < 7; ch++) {
+        if (dq[ch].on != 1) continue;
+        for (int guard = 0; dq[ch].on && guard < 64; guard++) {
+            u64 t = dq[ch].at;
+            if (ch == 2 && (chcr[ch] & 1)) { u64 r = gpu_fifo_room_at(t); if (r > t) t = r; }
+            if (t > cycles + dma_stall) { dq[ch].at = t; break; }
+            u32 next = dma_unit(ch, t);
+            dq[ch].at = t + next;
+        }
+    }
+}
+
 static void dma_run(int ch) {
     u32 c = chcr[ch];
     u32 sync = (c >> 9) & 3, to_dev = c & 1;
     int step = (c & 2) ? -4 : 4;
     u32 a = madr[ch] & 0xfffffc;
-    if (ch == 2 && sync == 2) {
-        u32 ticks = 0;
-        for (int guard = 0; guard < 0x100000; guard++) {
-            u32 h = ram32(a);
-            u32 n = h >> 24;
+    if (getenv("PSX_DMALOG"))
+        fprintf(stderr, "dma ch%d chcr %08x madr %06x bcr %08x field %llu\n", ch, c, a, bcr[ch], (unsigned long long)frame_no_get());
+    if (sync == 2 && ch == 2) {
+        /* The list is walked now and its words reach the GPU in order; the CPU is held for the walk (8-cycle
+           header per node, +5 and the words when the node has any) and the channel completes once the GPU
+           has started the last command. Walking it ahead of time matters: games build the next frame's
+           packets while the list drains, and a lazily walked list would read half-rebuilt links.
+           A list that never reaches the end marker (a node chain that loops) never completes, as on
+           hardware: the channel stays busy, the CPU keeps running with 3/8 of the bus taken by the endless
+           header reads (dma/chain-looping: CPU work 16040 -> 25632 cycles), until CHCR is cleared. */
+        u32 ticks = 0, guard;
+        for (guard = 0; guard < 0x40000; guard++) {
+            u32 h = ram32(a), n = h >> 24;
             ticks += 8 + (n ? 5 + ram_ticks(n) : 0);
             for (u32 i = 0; i < n; i++) gpu_gp0(ram32(a + 4 + 4 * i));
             if (h & 0x800000) break;
             a = h & 0xfffffc;
         }
+        if (guard == 0x40000) {
+            madr[ch] = a;
+            dq[ch].on = 2;
+            dq[ch].at = cycles + dma_stall;
+            return;
+        }
         madr[ch] = 0xffffff;
         dma_finish_gpu(ch, ticks);
+        return;
+    }
+    if (sync == 1 && ch != 6) {
+        dq[ch].on = 1;
+        dq[ch].at = cycles + dma_stall;
+        dq[ch].bs = (bcr[ch] & 0xffff) ? (bcr[ch] & 0xffff) : 0x10000;
+        dq[ch].blocks = (bcr[ch] >> 16) ? (bcr[ch] >> 16) : 0x10000;
+        dma_service();
         return;
     }
     u32 words;
@@ -173,9 +254,16 @@ static void dma_run(int ch) {
         }
         a += step;
     }
-    if (sync == 1) madr[ch] = a & 0xffffff;
-    if (ch == 2 && to_dev) { dma_finish_gpu(ch, ram_ticks(words)); return; }
-    dma_stall += ram_ticks(words);
+    /* chopping (CHCR bit 8): the DMA gives the bus back for 2^cpuwin cycles after every 2^dmawin words;
+       each window pair costs its words + the CPU window + 6 cycles of re-arbitration (dma/chopping, manual
+       mode rows: e.g. 1/1 -> 16693, 1/16 -> 47672, 8/1 -> 4011, 128/16 -> 2536 cycles for 2048 words) */
+    u32 ticks = ram_ticks(words);
+    if (c & 0x100) {
+        u32 dw = 1u << ((c >> 16) & 7), cw = 1u << ((c >> 20) & 7), chunks = (words + dw - 1) / dw;
+        ticks = words + (words + 15) / 16 + chunks * (cw + 6);
+    }
+    if (ch == 2 && to_dev) { dma_finish_gpu(ch, ticks); return; }
+    dma_stall += ticks;
     dma_done(ch);
 }
 
@@ -256,9 +344,16 @@ static void io_write(u32 a, u32 v, int size) {
             /* writable bits (ps1-tests dma/otc-test, psx-spx): OTC only start/trigger/bit30 and reads bit 1 as 1 */
             chcr[ch] = ch == 6 ? (v & 0x51000000u) | 2u : (v & 0x71770703u);
             v = chcr[ch];
+            if (!(v & 0x01000000)) dq[ch].on = 0; /* clearing the enable bit stops a running transfer */
+            if (getenv("PSX_DMALOG")) fprintf(stderr, "chcr%d <- %08x dpcr %08x on %d\n", ch, v, dpcr, dq[ch].on);
             int sync = (v >> 9) & 3;
-            if ((v & 0x01000000) && ((sync != 0 && ch != 6) || (v & 0x10000000)) && (dpcr & (8u << (ch * 4))))
-                dma_run(ch);
+            /* a channel moves data when enabled and its device raises DREQ; the start/trigger bit (28) raises
+               it by hand, and is the only request OTC has (DuckStation dma.cpp; spu/memory-transfer runs
+               SPU sync-0 transfers without bit 28) */
+            int gpu_dma_request(void), spu_dma_request(void);
+            int req = (v & 0x10000000) || (ch != 6 && sync != 0) || (ch == 2 && gpu_dma_request()) ||
+                      (ch == 4 && spu_dma_request());
+            if ((v & 0x01000000) && req && (dpcr & (8u << (ch * 4)))) dma_run(ch);
         }
         return;
     }
@@ -273,7 +368,15 @@ static void io_write(u32 a, u32 v, int size) {
         return;
     }
     if (off >= 0x800 && off < 0x804) { cd_write(off & 3, (u8)v); return; }
-    if (off == 0x810) { gpu_gp0(v); return; }
+    if (off == 0x810) {
+        /* a CPU write to a full GP0 FIFO holds the bus until the GPU starts a queued command */
+        u64 now = cycles + dma_stall, t = gpu_fifo_room_at(now);
+        if (t > now) dma_stall += (u32)(t - now);
+        gpu_clock = t;
+        gpu_gp0(v);
+        gpu_clock = 0;
+        return;
+    }
     if (off == 0x814) {
         /* the game's frame rate = display-buffer flips (GP1(05) writes that move the display start) */
         static u32 last05 = 0xffffffffu;
@@ -303,7 +406,7 @@ static const u32 region_mask[8] = {0xffffffff, 0xffffffff, 0xffffffff, 0xfffffff
 u32 bus_wait;
 
 /* wait states from the MEMCTRL delay registers the BIOS programs (nocash formula) */
-static int t_exp1[3], t_bios[3], t_spu[3], t_cd[3], t_exp2[3];
+static int t_exp1[3], t_bios[3], t_spu[3], t_cd[3], t_exp2[3], t_exp3[3];
 
 static void mem_timing(u32 d, u32 com, int out[3]) {
     int access = (d >> 4) & 15, c0 = com & 15, c2 = (com >> 8) & 15, c3 = (com >> 12) & 15;
@@ -330,12 +433,17 @@ static void recalc_timing(void) {
     mem_timing(memctrl[5], com, t_spu);
     mem_timing(memctrl[6], com, t_cd);
     mem_timing(memctrl[7], com, t_exp2);
+    mem_timing(memctrl[3], com, t_exp3);
+    if (getenv("PSX_MEMLOG"))
+        fprintf(stderr, "memctrl exp1 %08x exp3 %08x bios %08x spu %08x cd %08x exp2 %08x com %08x -> spu %d/%d/%d\n",
+                memctrl[2], memctrl[3], memctrl[4], memctrl[5], memctrl[6], memctrl[7], com, t_spu[0], t_spu[1], t_spu[2]);
 }
 
 int bus_cost(u32 addr, int size) {
     u32 a = addr & region_mask[addr >> 29];
     int si = size == 4 ? 2 : size == 2 ? 1 : 0;
-    if (a < 0x00800000) return 6;
+    /* RAM data reads: 1 + 4 cycles at every width (cpu/access-time: 5.21/5.3/5.14 cycles on console) */
+    if (a < 0x00800000) return 4; /* stores are queued: see the write queue in cpu.c */
     if (a >= 0x1fc00000 && a < 0x1fc80000) return t_bios[si];
     if (a >= 0x1f800000 && a < 0x1f800400) return 0;
     if (a >= 0x1f801c00 && a < 0x1f802000) return t_spu[si];
@@ -343,6 +451,7 @@ int bus_cost(u32 addr, int size) {
     if (a >= 0x1f801000 && a < 0x1f802000) return 2;
     if (a >= 0x1f802000 && a < 0x1f803000) return t_exp2[si];
     if (a >= 0x1f000000 && a < 0x1f800000) return t_exp1[si];
+    if (a >= 0x1fa00000 && a < 0x1fc00000) return t_exp3[si];
     return 2;
 }
 
@@ -360,6 +469,7 @@ u32 bus_read(u32 addr, int size) {
         return size == 4 ? r : size == 2 ? (r & 0xffff) : (r & 0xff);
     }
     if (a >= 0x1f000000 && a < 0x1f800000) return size == 4 ? 0xffffffff : size == 2 ? 0xffff : 0xff;
+    if (a >= 0x1fa00000 && a < 0x1fc00000) return size == 4 ? 0xffffffff : size == 2 ? 0xffff : 0xff; /* expansion 3: nothing fitted */
     unk("bus rd", addr, size);
     return 0;
 }
@@ -377,6 +487,7 @@ void bus_write(u32 addr, u32 val, int size) {
     }
     if (a >= 0x1fc00000 && a < 0x1fc80000) return;
     if (a >= 0x1f000000 && a < 0x1f800000) return;
+    if (a >= 0x1fa00000 && a < 0x1fc00000) return;
     unk("bus wr", addr, val);
 }
 
@@ -431,7 +542,12 @@ static void crtc_update(void) {
 static void control_step(void) {
     static int every = -1;
     if (every < 0) every = getenv("PSX_CONTROL") ? (atoi(getenv("PSX_CONTROL")) > 0 ? atoi(getenv("PSX_CONTROL")) : 6) : 0;
-    if (!every || frame_no % every) return;
+    if (!every) return;
+    /* branching (fork/join/dump/play commands): emu/fork.c */
+    int branch_field(u64, const char *);
+    int branch_command(const char *, u64, const char *, FILE **[], u64 *);
+    int br = branch_field(frame_no, outdir);
+    if (br == 1 || (br == 0 && frame_no % every)) return;
     void gpu_display_window(u8 *, int *, int *);
     void sio0_set_live(const char *);
     static u8 *buf;
@@ -446,9 +562,15 @@ static void control_step(void) {
     fclose(f);
     printf("CTL %llu %s\n", (unsigned long long)frame_no, p);
     fflush(stdout);
-    char line[256];
-    if (!fgets(line, sizeof line, stdin) || !strncmp(line, "quit", 4)) { max_frames = frame_no; return; }
-    sio0_set_live(line);
+    for (;;) {
+        char line[4096];
+        if (!fgets(line, sizeof line, stdin) || !strncmp(line, "quit", 4)) { max_frames = frame_no; return; }
+        FILE **own[] = {&pcm_out, &ticks_out, &ticks_log, NULL};
+        int r = branch_command(line, frame_no, outdir, own, &max_frames);
+        if (r == 1) continue; /* answered: the player sends another line */
+        if (r == 0) sio0_set_live(line);
+        return;
+    }
 }
 
 /* PSX_OBS=<session dir>: publish to the observatory bus and obey its debugger commands.
@@ -656,6 +778,7 @@ void bus_tick(void) {
         dma_pending &= ~(1u << ch);
         dma_done(ch);
     }
+    dma_service();
     cd_tick(0);
     timers_update();
 }

@@ -27,6 +27,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--fields', type=int, default=900)
     ap.add_argument('--out', default='/private/tmp/claude-501/s/591495283247/scratchpad/pt')
+    ap.add_argument('--disc', default='-', help='disc image for the cdrom tests (default: none)')
     ap.add_argument('filter', nargs='*')
     a = ap.parse_args()
     import numpy as np
@@ -40,8 +41,10 @@ def main():
             os.makedirs(out, exist_ok=True)
             env = dict(os.environ, PSX_NORENDER='1', PSX_FAILFAST='1', PSX_EXE=os.path.join(root, exe),
                        PSX_VRAMDUMP=os.path.join(out, 'vram.bin'))
+            if name.startswith('cpu/'):  # these provoke exceptions and odd accesses on purpose
+                del env['PSX_FAILFAST']
             try:
-                p = subprocess.run([EMU, BIOS, '-', out, str(a.fields)], env=env, capture_output=True, text=True,
+                p = subprocess.run([EMU, BIOS, a.disc, out, str(a.fields)], env=env, capture_output=True, text=True,
                                    timeout=600)
                 rc, err = p.returncode, p.stderr
             except subprocess.TimeoutExpired:
@@ -85,6 +88,11 @@ def main():
                     res.append(f'vram {n} px differ in x {xs.min()}-{xs.max()} y {ys.min()}-{ys.max()}')
                 else:
                     res.append('vram exact')
+            for junk in ('vram.bin', 'audio.pcm'):  # disk budget: dumps are read once, then dropped
+                try:
+                    os.remove(os.path.join(out, junk))
+                except OSError:
+                    pass
             status = 'PASS' if rc == 0 and ok_log and ok_vram else ('CRASH' if rc != 0 else 'DIFF')
             print(f'{status} {name} ' + '; '.join(res), flush=True)
 

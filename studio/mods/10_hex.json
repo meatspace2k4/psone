@@ -1,0 +1,10 @@
+{
+  "title": "Hex Editor",
+  "type": "hex",
+  "dock": "center",
+  "editable": true,
+  "highlights": [
+    {"addr": "800566b4", "len": 4, "color": "#3C8CFF60", "label": "player object pointer"},
+    {"addr": "80056710", "len": 4, "color": "#3CC88C60", "label": "level id"}
+  ]
+}

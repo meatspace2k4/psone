@@ -24,7 +24,11 @@
     {"type": "bars", "title": "Jev: hazards ahead (P yes)", "kind": "jev", "max": 1, "thresholds": [0.3, 0.7], "span": 1,
      "fields": {"pit": "answers.pit_ahead.noul", "enemy": "answers.enemy_ahead.noul", "crate": "answers.crate_ahead.noul", "blocked": "answers.blocked_ahead.noul"}},
     {"type": "kv", "title": "Game state (RAM)", "kind": "game_state", "span": 1,
-     "fields": {"Mode": "state.mode", "Level": "state.level", "Lives": "state.lives", "Wumpa": "state.wumpa", "X": "state.crash.x", "Z": "state.crash.z"}},
+     "fields": {"Mode": "state.mode", "Level": "state.level", "Level id": "state.level_id", "Lives": "state.lives", "Wumpa": "state.wumpa",
+                "Crates broken": "state.crates_broken", "Deaths": "state.deaths", "Crash": "state.crash.life", "On ground": "state.crash.on_ground",
+                "X": "state.crash.x", "Y": "state.crash.y", "Z": "state.crash.z", "Facing (deg)": "state.crash.facing_deg",
+                "Velocity x": "state.crash.vx", "Velocity y": "state.crash.vy", "Velocity z": "state.crash.vz",
+                "Height above floor": "state.crash.height_above_floor"}},
     {"type": "log", "title": "What the automation is doing", "kinds": ["checkpoint", "decision", "fail", "result", "note", "jev"], "span": 3}
   ]
 }

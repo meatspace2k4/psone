@@ -1,0 +1,1 @@
+{"title": "Jev: Hazards Ahead (P yes)", "type": "bars", "dock": "bottom", "kind": "jev", "max": 1, "thresholds": [0.3, 0.7], "fields": {"pit": "answers.pit_ahead.noul", "enemy": "answers.enemy_ahead.noul", "crate": "answers.crate_ahead.noul", "blocked": "answers.blocked_ahead.noul"}}

@@ -1,0 +1,1 @@
+{"title": "Machine", "type": "kv", "dock": "right", "kind": "emu", "fields": {"Field": "field", "Seconds emulated": "seconds", "PC": "pc", "Buffer flips": "flips", "Picture width": "width"}}

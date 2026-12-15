@@ -1,0 +1,25 @@
+{
+  "_help": [
+    "PSone Studio mods. Each *.json file in this folder (names starting with _ are skipped) is one dockable window.",
+    "Edit, add or delete files while the studio runs: changes apply within a second. A file that does not parse keeps its last good version and shows the error.",
+    "Common keys: title (window name), type (one of the types below), dock (left|right|bottom|center, used on first launch and View > Reset layout), open (true/false).",
+    "Bus types read the selected session's observatory/bus/<id>/events.jsonl. Paths are dotted into an event, e.g. answers.ahead_pit.probabilities.",
+    "Debugger types talk to the emulator's debug server (emu/debug.c, protocol in observatory/plugins/debugger/protocol.json).",
+    "Addresses are hex strings without 0x, e.g. \"800566b4\". A new type needs C++ in studio/src/views.cpp (makeView)."
+  ],
+  "types": {
+    "sessions":    {"about": "pick a run on the observatory bus; live runs have a filled dot", "keys": {}},
+    "controls":    {"about": "pause/continue/step and the breakpoint list", "keys": {"step_insns": "[1,10,100] instruction step buttons", "step_fields": "[1,60] field step buttons"}},
+    "registers":   {"about": "CPU registers; changed values highlighted after a stop; click a value to view it in hex", "keys": {"columns": "register pairs per row (2)"}},
+    "disassembly": {"about": "MIPS disassembly around the PC; click a line to toggle a breakpoint, right-click to show in hex", "keys": {"lines": "lines shown (64)", "lines_before": "lines above the PC (16)"}},
+    "hex":         {"about": "hex editor over live RAM/BIOS/scratchpad; shift-click selects; double-click edits a byte (pokes the emulator)", "keys": {"editable": "true/false", "highlights": "[{addr, len, color \"#RRGGBBAA\", label}] coloured spans"}},
+    "inspector":   {"about": "the bytes at the hex cursor read as each type", "keys": {}},
+    "memwatch":    {"about": "named values read live from RAM", "keys": {"fields": "[{label, addr, type u8|u16|i16|u32|i32|hex32, shift (right shift), deref (addr holds a pointer), offset (added after deref), names {\"9\":\"N. Sanity Beach\"}}]"}},
+    "frame":       {"about": "the session's latest picture (bus frame.ppm)", "keys": {"aspect": "display aspect (1.3333)"}},
+    "kv":          {"about": "fields of the latest event of a kind", "keys": {"kind": "event kind", "fields": "{label: path}"}},
+    "bars":        {"about": "horizontal bar chart of the latest event of a kind", "keys": {"kind": "event kind", "path": "object of name->number to chart", "fields": "{label: path} instead of path", "highlight": "path whose value names the bar to highlight", "text": "path of a caption (text)", "max": "axis max", "thresholds": "[0.3, 0.7] vertical lines"}},
+    "line":        {"about": "a number over time from events of a kind", "keys": {"kind": "event kind", "path": "y path", "x": "x path (field)", "window": "events kept (600)"}},
+    "checklist":   {"about": "PASS/FAIL rows, latest per name", "keys": {"kind": "event kind", "name": "path (name)", "ok": "path (ok)", "text": "path (text)"}},
+    "log":         {"about": "readable event log, newest first, with a filter box", "keys": {"kinds": "[kinds to show] (all)"}}
+  }
+}

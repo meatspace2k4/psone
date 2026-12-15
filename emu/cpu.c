@@ -66,6 +66,25 @@ static u32 icache_tag[256];
 static u64 ctime, hilo_ready;
 static u32 stall;
 
+/* CPU write queue: stores retire to memory in the background, wq_drain cycles each, back to back; a load
+   that goes out to the bus waits until the queue has drained (the scratchpad sits inside the CPU and is
+   exempt). With RAM reads at 1+4 cycles (cpu/access-time: 5.2 on console), a drain of 5 keeps the
+   measured boot of crash_pvd.bin where the RAM-read-6 model had it (8003f080 at 195 vs 191, "Execute !"
+   at 926 vs 933). A drain of 8 would match dma/chain-looping's 16040-cycle store/load loop exactly but
+   moves the boot 24 fields later: the single drain figure cannot fit both, so PSX_WQ=<n> overrides it. */
+static u64 wq_until;
+static int wq_drain = -1;
+static int on_bus(u32 a) { u32 p = a & 0x1fffffff; return !(p >= 0x1f800000 && p < 0x1f800400) && a != 0xfffe0130; }
+static void wq_load(u32 a) {
+    if (on_bus(a) && wq_until > ctime + stall) stall += (u32)(wq_until - (ctime + stall));
+}
+static void wq_store(u32 a) {
+    if (wq_drain < 0) wq_drain = getenv("PSX_WQ") ? atoi(getenv("PSX_WQ")) : 5;
+    if (!on_bus(a) || !wq_drain) return;
+    u64 s = wq_until > ctime + stall ? wq_until : ctime + stall;
+    wq_until = s + (u64)wq_drain;
+}
+
 static void hilo_stall(void) { if (ctime < hilo_ready) stall += (u32)(hilo_ready - ctime); }
 static void mul_lat(u32 a, int sign) { /* latencies less the issuing instruction's own cycle */
     s32 s = (s32)a;
@@ -223,6 +242,7 @@ static void step_inner(void) {
         if ((op == 0x21 || op == 0x25) && (a & 1)) { cop0[8] = a; exception(EX_ADEL); goto out; }
         if (op == 0x23 && (a & 3)) { cop0[8] = a; exception(EX_ADEL); goto out; }
         if (SR & 0x10000) { LOADV(rt, 0); break; }
+        wq_load(a);
         u32 v;
         switch (op) {
         case 0x20: v = (u32)(s32)(s8)bus_read(a, 1); break;
@@ -236,6 +256,7 @@ static void step_inner(void) {
     case 0x22: case 0x26: { /* LWL / LWR merge with the in-flight load */
         u32 a = S + simm;
         u32 cur = (p_reg == (int)rt) ? p_val : T;
+        wq_load(a);
         u32 w = bus_read(a & ~3u, 4);
         u32 v;
         if (op == 0x22) {
@@ -260,12 +281,16 @@ static void step_inner(void) {
         if (op == 0x29 && (a & 1)) { cop0[8] = a; exception(EX_ADES); goto out; }
         if (op == 0x2b && (a & 3)) { cop0[8] = a; exception(EX_ADES); goto out; }
         if (SR & 0x10000) { icache_tag[((S + simm) >> 4) & 0xff] = 0; break; } /* isolated: invalidates I-cache line */
+        wq_store(a);
         bus_write(a, T, op == 0x28 ? 1 : op == 0x29 ? 2 : 4);
     } break;
     case 0x2a: case 0x2e: {
         u32 a = S + simm;
         if (SR & 0x10000) break;
+        u32 bw = bus_wait; /* the merge read is the emulator's, not a bus cycle: SWL/SWR are plain stores */
         u32 w = bus_read(a & ~3u, 4), v;
+        bus_wait = bw;
+        wq_store(a);
         if (op == 0x2a) {
             switch (a & 3) {
             case 0: v = (w & 0xffffff00) | (T >> 24); break;
@@ -283,8 +308,8 @@ static void step_inner(void) {
         }
         bus_write(a & ~3u, v, 4);
     } break;
-    case 0x32: { u32 a = S + simm; gte_write(rt, bus_read(a, 4)); } break;
-    case 0x3a: { u32 a = S + simm; bus_write(a, gte_read(rt), 4); } break;
+    case 0x32: { u32 a = S + simm; wq_load(a); gte_write(rt, bus_read(a, 4)); } break;
+    case 0x3a: { u32 a = S + simm; wq_store(a); bus_write(a, gte_read(rt), 4); } break;
     case 0x30: case 0x31: case 0x33: case 0x38: case 0x39: case 0x3b:
         exception(EX_CPU); goto out;
     default: exception(EX_RI); goto out;
