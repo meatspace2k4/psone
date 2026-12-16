@@ -28,7 +28,12 @@ THINGS = {
 }
 
 RULES_FOR_JEV = [
-    'Crash runs forward along a path that leads away from the camera.',
+    'The level is a corridor: rock walls, cliffs and jungle close it in on both sides. The only way on is forward, '
+    'away from the camera; there is no way around anything by going far left or right.',
+    'Crash runs forward along it. A jump rises about 240000 above his feet (one crate is 102400 tall); a ledge higher '
+    'than that cannot be jumped onto from the ground.',
+    'Landing on a crate bounces Crash up again as high as a jump from the crate top, so a crate in front of a high '
+    'ledge or stair is the way up it.',
     'Wumpa fruit are small red-orange round fruit floating along the path; touching one collects it.',
     'Wooden crates break when Crash spins into them or jumps on them.',
     'Crabs and other creatures kill Crash on touch unless he spins into them or jumps on them first.',
